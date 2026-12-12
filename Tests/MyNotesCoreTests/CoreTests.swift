@@ -849,4 +849,16 @@ final class LabelAndVaultTests: XCTestCase {
             XCTAssertNil(ReferenceFactory.webAddresses(inPasted: text), text)
         }
     }
+
+    func testPictureWidthIsKeptAndOlderNotesStillLoad() throws {
+        var ref = Reference(kind: .file, title: "diagram.png", location: "/tmp/diagram.png")
+        ref.displayWidth = 150
+        let data = try JSONEncoder().encode(ref)
+        XCTAssertEqual(try JSONDecoder().decode(Reference.self, from: data).displayWidth, 150)
+        // A reference saved before pictures could be resized has no width.
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "displayWidth")
+        let older = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertNil(try JSONDecoder().decode(Reference.self, from: older).displayWidth)
+    }
 }

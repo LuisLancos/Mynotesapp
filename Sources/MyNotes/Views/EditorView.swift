@@ -63,9 +63,9 @@ struct EditorView: View {
                     format: format,
                     formatToken: formatToken,
                     references: Set(note.references.map(\.id)),
-                    makeCard: { [store, state, actions] refID, remove in
+                    makeCard: { [store, state, actions] refID, hooks in
                         AnyView(
-                            InlineReferenceCard(noteID: noteID, refID: refID, remove: remove)
+                            InlineReferenceCard(noteID: noteID, refID: refID, hooks: hooks)
                                 .environmentObject(store)
                                 .environmentObject(state)
                                 .environmentObject(actions)
@@ -420,12 +420,13 @@ struct EditorView: View {
 struct InlineReferenceCard: View {
     let noteID: UUID
     let refID: UUID
-    let remove: () -> Void
+    let hooks: CardHooks
     @EnvironmentObject var store: NotesStore
 
     var body: some View {
         if let note = store.note(noteID), let reference = note.references.first(where: { $0.id == refID }) {
-            ReferenceCard(noteID: noteID, reference: reference, readOnly: note.isTrashed, remove: remove)
+            // An encrypted note's links are not looked up, so nothing about them is left on disk unencrypted.
+            ReferenceCard(noteID: noteID, reference: reference, readOnly: note.isTrashed, hooks: hooks, showsPreview: !note.isEncrypted)
         } else {
             Color.clear.frame(height: 1)
         }
@@ -441,6 +442,7 @@ struct NotePicture: View {
 
     /// The size to show a picture at, worked out from the file's header so the card's height is known at once.
     static func size(of url: URL, maxWidth: CGFloat = 440, maxHeight: CGFloat = 300) -> CGSize? {
+        guard FileThumbnail.isPicture(url) else { return nil }
         if let known = sizes[url.path] { return known }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -485,17 +487,81 @@ struct NotePicture: View {
     }
 }
 
+/// The comments box on a card. Return starts a new line, and the box grows as you write.
+struct CommentEditor: View {
+    /// The comments as the note holds them.
+    let text: String
+    let save: (String) -> Void
+    let readOnly: Bool
+    var focused: FocusState<Bool>.Binding
+    let done: () -> Void
+    var replacedFromOutside: () -> Void = {}
+    /// What is being typed. It is the box's own, so typing is never interrupted by the note catching up.
+    @State private var draft = ""
+
+    var body: some View {
+        TextEditor(text: $draft)
+            .onAppear { draft = text }
+            .onChange(of: draft) { _, new in
+                if new != text { save(new) }
+            }
+            .onChange(of: text) { _, new in
+                // Changed from somewhere else; while you are typing here, what you type wins.
+                if !focused.wrappedValue, new != draft {
+                    draft = new
+                    replacedFromOutside()
+                }
+            }
+            .font(.callout)
+            .scrollContentBackground(.hidden)
+            .scrollDisabled(true)
+            .scrollIndicators(.never)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 34, alignment: .top)
+            .disabled(readOnly)
+            .focused(focused)
+            // ⌘Return goes back to the note, ready for the next thing to write or paste.
+            .onKeyPress(keys: [.return], phases: .down) { press in
+                guard press.modifiers.contains(.command) else { return .ignored }
+                done()
+                return .handled
+            }
+            .overlay(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text("Your comments — as many lines as you like")
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                focused.wrappedValue ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused.wrappedValue ? 2 : 1))
+    }
+}
+
 /// A website, document or folder attached to a note, with room for your comments about it.
 struct ReferenceCard: View {
     let noteID: UUID
     let reference: Reference
     let readOnly: Bool
-    /// Takes the card out of the note's text. Without it the reference is removed directly.
-    var remove: (() -> Void)?
+    /// What the card can ask of the note's text: to be moved or taken out. Without them the reference is removed directly.
+    var hooks: CardHooks?
+    /// Whether a web link may fetch a small picture of its page.
+    var showsPreview = true
+    @AppStorage("websitePreviews") private var websitePreviews = true
     @EnvironmentObject var store: NotesStore
     @EnvironmentObject var state: AppState
     @EnvironmentObject var actions: AppActions
     @FocusState private var commentFocused: Bool
+    @State private var cardWidth: CGFloat = 0
+    @State private var widthWhenResizeBegan: CGFloat?
+    @State private var preview: NSImage?
+
+    static let pictureWidths: ClosedRange<CGFloat> = 60...1_400
 
     /// Takes the keyboard when this reference has just been pasted or dropped.
     private func takeFocusIfAsked() {
@@ -513,126 +579,199 @@ struct ReferenceCard: View {
         )
     }
 
+    /// The size a picture is shown at: the width you gave it, or a comfortable one, never wider than the card.
+    private func shownSize(natural: CGSize) -> CGSize {
+        var width = reference.displayWidth.map { CGFloat($0) } ?? natural.width
+        if cardWidth > 60 { width = min(width, cardWidth - 16) }
+        width = min(max(width, Self.pictureWidths.lowerBound), Self.pictureWidths.upperBound)
+        return CGSize(width: width, height: (width * natural.height / natural.width).rounded())
+    }
+
+    private func picture(_ url: URL, natural: CGSize) -> some View {
+        let size = shownSize(natural: natural)
+        return Button {
+            actions.open(reference)
+        } label: {
+            NotePicture(url: url).frame(width: size.width, height: size.height)
+        }
+        .buttonStyle(.plain)
+        .help("Open")
+        .overlay(alignment: .bottomTrailing) {
+            if !readOnly {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.black.opacity(0.55)))
+                    .padding(5)
+                    .contentShape(Rectangle())
+                    .help("Drag to make the picture larger or smaller. Double-click for its usual size.")
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = widthWhenResizeBegan ?? size.width
+                                widthWhenResizeBegan = start
+                                let limit = cardWidth > 60 ? cardWidth - 16 : Self.pictureWidths.upperBound
+                                let width = min(max(start + drag.translation.width, Self.pictureWidths.lowerBound), limit)
+                                store.updateReference(noteID: noteID, refID: reference.id, touch: false) { $0.displayWidth = Double(width.rounded()) }
+                            }
+                            .onEnded { _ in widthWhenResizeBegan = nil }
+                    )
+                    .onTapGesture(count: 2) {
+                        store.updateReference(noteID: noteID, refID: reference.id, touch: false) { $0.displayWidth = nil }
+                    }
+            }
+        }
+    }
+
     var body: some View {
         let resolved = ReferenceFactory.resolve(reference)
         let fileURL = reference.kind == .file ? resolved.url : nil
         // Any text file opens in MyNotes itself; only pictures, videos and the like go to another app.
         let readable = resolved.exists && (fileURL.map(AppActions.opensInReader) ?? false)
-
-        let pictureSize = resolved.exists && reference.kind == .file ? resolved.url.flatMap { NotePicture.size(of: $0) } : nil
+        let natural = resolved.exists && reference.kind == .file ? resolved.url.flatMap { NotePicture.size(of: $0) } : nil
 
         VStack(alignment: .leading, spacing: 8) {
-        if let url = resolved.url, let pictureSize {
-            // A picture is shown as itself, not as a small thumbnail.
-            Button {
-                actions.open(reference)
-            } label: {
-                NotePicture(url: url).frame(width: pictureSize.width, height: pictureSize.height)
+            if let url = resolved.url, let natural {
+                // A picture is shown as itself, not as a small thumbnail.
+                picture(url, natural: natural)
             }
-            .buttonStyle(.plain)
-            .help("Open")
-        }
-        HStack(alignment: .top, spacing: 9) {
-            if pictureSize != nil {
-                Image(systemName: "photo")
-                    .font(.title3)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 24)
-                    .padding(.top, 2)
-            } else if resolved.exists, reference.kind == .file, let url = resolved.url, FileThumbnail.isVisual(url) {
-                Button {
-                    actions.open(reference)
-                } label: {
-                    FileThumbnail(url: url).frame(width: 96, height: 72)
-                }
-                .buttonStyle(.plain)
-                .help("Open")
-            } else {
-                Image(systemName: symbol(missing: !resolved.exists))
-                    .font(.title3)
-                    .foregroundStyle(resolved.exists ? Color.accentColor : Color.red)
-                    .frame(width: 24)
-                    .padding(.top, 2)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                TextField("Title", text: binding(\.title))
-                    .textFieldStyle(.plain)
-                    .font(.callout.weight(.semibold))
-                    .disabled(readOnly)
-
-                Button {
-                    actions.open(reference, inReader: readable)
-                } label: {
-                    Text(resolved.exists ? (reference.kind == .web ? reference.location : (resolved.url?.path ?? reference.location)) : "Not found: \(reference.location)")
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .buttonStyle(.link)
-                .help(readable ? "Open in MyNotes to read and edit" : "Open")
-
-                TextField("Your comments about this…", text: binding(\.comment), axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                    .lineLimit(1...8)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
-                        commentFocused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: commentFocused ? 2 : 1))
-                    .disabled(readOnly)
-                    .focused($commentFocused)
-                    // Return goes back to the note, ready for the next thing to paste.
-                    .onSubmit { state.focusEditorToken += 1 }
-            }
-
-            VStack(spacing: 6) {
-                if readable {
+            HStack(alignment: .top, spacing: 9) {
+                if natural != nil {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24)
+                        .padding(.top, 2)
+                } else if reference.kind == .web, let preview {
                     Button {
-                        actions.open(reference, inReader: true)
+                        actions.open(reference)
                     } label: {
-                        Image(systemName: "doc.text.magnifyingglass")
+                        Image(nsImage: preview)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 120, height: 78, alignment: .top)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                     }
-                    .help("Open in MyNotes to read and edit")
-                }
-                Button {
-                    actions.open(reference)
-                } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                }
-                .help(reference.kind == .web ? "Open in your browser" : "Open with its usual app")
-                if reference.kind != .web {
+                    .buttonStyle(.plain)
+                    .help("Open in your browser")
+                } else if resolved.exists, reference.kind == .file, let url = resolved.url, FileThumbnail.isVisual(url) {
                     Button {
-                        actions.reveal(reference)
+                        actions.open(reference)
                     } label: {
-                        Image(systemName: "folder")
+                        FileThumbnail(url: url).frame(width: 96, height: 72)
                     }
-                    .help("Show in Finder")
+                    .buttonStyle(.plain)
+                    .help("Open")
+                } else {
+                    Image(systemName: symbol(missing: !resolved.exists))
+                        .font(.title3)
+                        .foregroundStyle(resolved.exists ? Color.accentColor : Color.red)
+                        .frame(width: 24)
+                        .padding(.top, 2)
                 }
-                if !readOnly {
+
+                VStack(alignment: .leading, spacing: 3) {
+                    TextField("Title", text: binding(\.title))
+                        .textFieldStyle(.plain)
+                        .font(.callout.weight(.semibold))
+                        .disabled(readOnly)
+
                     Button {
-                        if let remove {
-                            remove()
-                        } else {
-                            store.removeReference(noteID: noteID, refID: reference.id)
+                        actions.open(reference, inReader: readable)
+                    } label: {
+                        Text(resolved.exists ? (reference.kind == .web ? reference.location : (resolved.url?.path ?? reference.location)) : "Not found: \(reference.location)")
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .buttonStyle(.link)
+                    .help(readable ? "Open in MyNotes to read and edit" : "Open")
+
+                    CommentEditor(
+                        text: reference.comment,
+                        save: { value in store.updateReference(noteID: noteID, refID: reference.id) { $0.comment = value } },
+                        readOnly: readOnly,
+                        focused: $commentFocused,
+                        done: { state.focusEditorToken += 1 },
+                        replacedFromOutside: { hooks?.forgetUndo() }
+                    )
+                }
+
+                VStack(spacing: 6) {
+                    if let hooks, !readOnly {
+                        Image(systemName: "line.3.horizontal")
+                            .frame(width: 20, height: 16)
+                            .contentShape(Rectangle())
+                            .help("Drag up or down to move this to another line of the note")
+                            .onHover { inside in
+                                if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                    .onChanged { _ in hooks.dragChanged() }
+                                    .onEnded { _ in hooks.dragEnded() }
+                            )
+                    }
+                    if readable {
+                        Button {
+                            actions.open(reference, inReader: true)
+                        } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
                         }
-                    } label: {
-                        Image(systemName: "xmark.circle")
+                        .help("Open in MyNotes to read and edit")
                     }
-                    .help("Remove this reference (the file or page itself is not touched)")
+                    Button {
+                        actions.open(reference)
+                    } label: {
+                        Image(systemName: "arrow.up.forward.square")
+                    }
+                    .help(reference.kind == .web ? "Open in your browser" : "Open with its usual app")
+                    if reference.kind != .web {
+                        Button {
+                            actions.reveal(reference)
+                        } label: {
+                            Image(systemName: "folder")
+                        }
+                        .help("Show in Finder")
+                    }
+                    if !readOnly {
+                        Button {
+                            if let hooks {
+                                hooks.remove()
+                            } else {
+                                store.removeReference(noteID: noteID, refID: reference.id)
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle")
+                        }
+                        .help("Remove this reference (the file or page itself is not touched)")
+                    }
                 }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-        }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { cardWidth = proxy.size.width }
+                .onChange(of: proxy.size.width) { _, width in cardWidth = width }
+        })
         .onAppear(perform: takeFocusIfAsked)
         .onChange(of: state.focusReferenceID) { _, _ in takeFocusIfAsked() }
+        .task(id: "\(reference.location) \(websitePreviews)") {
+            guard reference.kind == .web, showsPreview, websitePreviews else {
+                preview = nil
+                return
+            }
+            preview = LinkPreviews.shared.cached(for: reference.location)
+            if preview == nil { preview = await LinkPreviews.shared.image(for: reference.location) }
+        }
     }
 
     private func symbol(missing: Bool) -> String {

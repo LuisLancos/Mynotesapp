@@ -7,6 +7,42 @@ enum FormatCommand {
     case bold, italic, strike, code, heading, bullet, checkbox, quote
 }
 
+/// What a card can ask of the text it sits in.
+struct CardHooks {
+    /// Takes the card out of the text.
+    var remove: () -> Void
+    /// The card's handle is being dragged, and then let go: the card moves to the line under the pointer.
+    var dragChanged: () -> Void
+    var dragEnded: () -> Void
+    /// The card's text was replaced from outside, so what was typed there can no longer be undone step by step.
+    var forgetUndo: () -> Void
+}
+
+/// Holds a card's view inside the note's text. Typing in a card (its title, its comments) has its own
+/// Undo history, so ⌘Z in the note never reaches into a card, and the other way round.
+final class CardContainer: NSView {
+    let host: NSHostingController<AnyView>
+    private let cardUndo = UndoManager()
+
+    init(host: NSHostingController<AnyView>) {
+        self.host = host
+        super.init(frame: .zero)
+        host.view.autoresizingMask = [.width, .height]
+        addSubview(host.view)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+    override var undoManager: UndoManager? { cardUndo }
+
+    func forgetUndo() {
+        cardUndo.removeAllActions()
+    }
+}
+
 /// The note editor. The text stays plain; while you type it is dressed up for reading:
 /// the first line is shown as a title, headings are larger, web addresses become clickable,
 /// and `**bold**`, `*italic*`, `~~struck~~` and `code` are styled.
@@ -21,8 +57,8 @@ struct NoteTextView: NSViewRepresentable {
     var formatToken = 0
     /// The references this note has; only their marks become cards.
     var references: Set<UUID> = []
-    /// Builds the card for a reference. The closure it is given removes the card from the text.
-    var makeCard: ((UUID, @escaping () -> Void) -> AnyView)?
+    /// Builds the card for a reference.
+    var makeCard: ((UUID, CardHooks) -> AnyView)?
     /// What other apps get in place of a card when text is copied.
     var describeReference: ((UUID) -> String?)?
     /// Links, files and pictures that were pasted or dropped. Returns the references to put at the
@@ -125,9 +161,21 @@ struct NoteTextView: NSViewRepresentable {
         var lastFocusToken = 0
         var lastFormatToken = 0
         var lastIncomingToken = 0
+        /// The note's own Undo history. The cards are SwiftUI views, and SwiftUI takes over the grouping of
+        /// whatever Undo history its views find; sharing one made a single Undo take back many changes.
+        private let undo = StepUndoManager()
 
         init(_ parent: NoteTextView) {
             self.parent = parent
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            undo
+        }
+
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            undo.openStep()
+            return true
         }
 
         func textDidChange(_ notification: Notification) {
@@ -141,6 +189,51 @@ struct NoteTextView: NSViewRepresentable {
             }
             textView.layoutCards()
         }
+    }
+}
+
+/// An Undo history that makes its own steps: everything changed in one go (a key, a paste, a button)
+/// is one step. The usual automatic grouping stopped closing its steps once a note had cards in it,
+/// so one Undo took back many changes; here each step is opened and closed explicitly.
+final class StepUndoManager: UndoManager {
+    private var closing = false
+
+    override init() {
+        super.init()
+        groupsByEvent = false
+    }
+
+    /// Call before something is recorded. Opens a step if none is open, and closes it when the app is next idle.
+    func openStep() {
+        guard !isUndoing, !isRedoing, isUndoRegistrationEnabled else { return }
+        if groupingLevel == 0 { beginUndoGrouping() }
+        guard !closing else { return }
+        closing = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.closing = false
+            if self.groupingLevel > 0, !self.isUndoing, !self.isRedoing { self.endUndoGrouping() }
+        }
+    }
+
+    override func registerUndo(withTarget target: Any, selector: Selector, object: Any?) {
+        openStep()
+        super.registerUndo(withTarget: target, selector: selector, object: object)
+    }
+
+    override func prepare(withInvocationTarget target: Any) -> Any {
+        openStep()
+        return super.prepare(withInvocationTarget: target)
+    }
+
+    override func undo() {
+        if groupingLevel > 0, !isUndoing, !isRedoing { endUndoGrouping() }
+        super.undo()
+    }
+
+    override func redo() {
+        if groupingLevel > 0, !isUndoing, !isRedoing { endUndoGrouping() }
+        super.redo()
     }
 }
 
@@ -182,7 +275,7 @@ final class ReferenceAttachmentCell: NSTextAttachmentCell {
 /// files and pictures into references shown as cards in the text, and applies the formatting buttons.
 final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
     var onIncoming: (([IncomingItem]) -> [UUID]?)?
-    var makeCard: ((UUID, @escaping () -> Void) -> AnyView)?
+    var makeCard: ((UUID, CardHooks) -> AnyView)?
     var describeReference: ((UUID) -> String?)?
     /// Where Paste reads from. Only the self-check points this somewhere else.
     var pasteSource: NSPasteboard = .general
@@ -192,7 +285,7 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
 
     // MARK: Cards in the text
 
-    private var cards: [UUID: NSHostingController<AnyView>] = [:]
+    private var cards: [UUID: CardContainer] = [:]
     private var layingOutCards = false
     private var cardLayoutPending = false
 
@@ -211,7 +304,7 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
 
     /// The card views now showing, by reference.
     var cardFrames: [UUID: NSRect] {
-        cards.compactMapValues { $0.view.superview === self ? $0.view.frame : nil }
+        cards.compactMapValues { $0.superview === self ? $0.frame : nil }
     }
 
     private func attachmentString(for id: UUID) -> NSAttributedString {
@@ -309,6 +402,129 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         edit(range, with: NSAttributedString(string: ""))
     }
 
+    // MARK: Moving a card by its handle
+
+    private var dropLine: NSView?
+    private var draggedCard: UUID?
+
+    /// Where the pointer is during a drag: where the drag itself says, or failing that where the mouse is.
+    private var pointer: NSPoint? {
+        guard let window else { return nil }
+        if let event = NSApp.currentEvent, event.window === window,
+           event.type == .leftMouseDragged || event.type == .leftMouseUp {
+            return convert(event.locationInWindow, from: nil)
+        }
+        return convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    }
+
+    /// The start of the line a card dropped at this point would go in front of (the end of the text for below everything).
+    func lineStart(forDropAt point: NSPoint) -> Int {
+        let ns = string as NSString
+        guard ns.length > 0, let layoutManager, let textContainer else { return 0 }
+        let origin = textContainerOrigin
+        let inContainer = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        if inContainer.y <= 0 { return 0 }
+        if inContainer.y >= layoutManager.usedRect(for: textContainer).maxY { return ns.length }
+        let glyph = layoutManager.glyphIndex(for: inContainer, in: textContainer)
+        let line = ns.lineRange(for: NSRange(location: layoutManager.characterIndexForGlyph(at: glyph), length: 0))
+        let rect = layoutManager.boundingRect(forGlyphRange: layoutManager.glyphRange(forCharacterRange: line, actualCharacterRange: nil), in: textContainer)
+        return inContainer.y < rect.midY ? line.location : NSMaxRange(line)
+    }
+
+    private func dropLineY(for index: Int) -> CGFloat {
+        guard let layoutManager, let textContainer else { return 0 }
+        let ns = string as NSString
+        let y: CGFloat
+        if index < ns.length {
+            y = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: index), effectiveRange: nil).minY
+        } else if layoutManager.extraLineFragmentRect.height > 0 {
+            y = layoutManager.extraLineFragmentRect.minY
+        } else {
+            y = layoutManager.usedRect(for: textContainer).maxY
+        }
+        return y + textContainerOrigin.y
+    }
+
+    func cardDragChanged(_ id: UUID) {
+        guard isEditable, let point = pointer, let textContainer else { return }
+        draggedCard = id
+        cards[id]?.alphaValue = 0.4
+        let line = dropLine ?? {
+            let view = NSView()
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+            view.layer?.cornerRadius = 1.5
+            addSubview(view)
+            dropLine = view
+            return view
+        }()
+        let x = textContainerOrigin.x + textContainer.lineFragmentPadding
+        line.frame = NSRect(x: x, y: dropLineY(for: lineStart(forDropAt: point)) - 2, width: textContainer.size.width - 2 * textContainer.lineFragmentPadding, height: 3)
+        // Near the top or bottom edge, the note scrolls so the card can go further.
+        let visible = visibleRect
+        if point.y < visible.minY + 30 {
+            scroll(NSPoint(x: visible.minX, y: max(0, visible.minY - 18)))
+        } else if point.y > visible.maxY - 30 {
+            scroll(NSPoint(x: visible.minX, y: min(max(0, bounds.height - visible.height), visible.minY + 18)))
+        }
+    }
+
+    func cardDragEnded(_ id: UUID) {
+        let target = draggedCard == id ? pointer.map(lineStart(forDropAt:)) : nil
+        draggedCard = nil
+        dropLine?.removeFromSuperview()
+        dropLine = nil
+        cards[id]?.alphaValue = 1
+        if let target { moveCard(id, toLineStartAt: target) }
+    }
+
+    /// Moves a card in front of the line that starts at `target` (or to the end of the text), as one change that Undo reverses.
+    func moveCard(_ id: UUID, toLineStartAt target: Int) {
+        guard isEditable, let storage = textStorage,
+              let found = referenceAttachments().first(where: { $0.attachment.referenceID == id }) else { return }
+        let ns = string as NSString
+        let target = min(max(0, target), ns.length)
+        // What leaves: the card's whole line when it has the line to itself.
+        let line = ns.lineRange(for: found.range)
+        let alone = ns.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines) == "\u{FFFC}"
+        let source = alone ? line : found.range
+        guard target < source.location || target > NSMaxRange(source) else { return }
+
+        let newline = NSAttributedString(string: "\n", attributes: NoteTextStyle.base)
+        let card = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: found.range))
+        let replacement = NSMutableAttributedString()
+        let union: NSRange
+        let cardAt: Int
+        if target < source.location {
+            union = NSRange(location: target, length: NSMaxRange(source) - target)
+            let between = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: NSRange(location: target, length: source.location - target)))
+            // The card was the last line and had no line break after it: the text that follows it now should not gain one.
+            if alone, !ns.substring(with: source).hasSuffix("\n"), between.string.hasSuffix("\n") {
+                between.deleteCharacters(in: NSRange(location: between.length - 1, length: 1))
+                replacement.append(card)
+                replacement.append(newline)
+                replacement.append(between)
+            } else {
+                replacement.append(card)
+                replacement.append(newline)
+                replacement.append(between)
+            }
+            cardAt = target
+        } else {
+            union = NSRange(location: source.location, length: target - source.location)
+            let between = storage.attributedSubstring(from: NSRange(location: NSMaxRange(source), length: target - NSMaxRange(source)))
+            replacement.append(between)
+            if between.length > 0, !between.string.hasSuffix("\n") { replacement.append(newline) }
+            cardAt = union.location + replacement.length
+            replacement.append(card)
+            if target < ns.length { replacement.append(newline) }
+        }
+        edit(union, with: replacement, selectAfter: false)
+        let after = min(cardAt + 1, (string as NSString).length)
+        setSelectedRange(NSRange(location: after, length: 0))
+        scrollRangeToVisible(NSRange(location: cardAt, length: 1))
+    }
+
     /// Text copied from a note and pasted back: its marks become cards again.
     private func insertMarked(_ marked: String) {
         let present = Set(cardIDs)
@@ -328,13 +544,18 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
             let id = attachment.referenceID
             guard live.insert(id).inserted else { continue }
             if cards[id] == nil, let makeCard {
-                let host = NSHostingController(rootView: makeCard(id) { [weak self] in self?.removeCard(id) })
+                let hooks = CardHooks(
+                    remove: { [weak self] in self?.removeCard(id) },
+                    dragChanged: { [weak self] in self?.cardDragChanged(id) },
+                    dragEnded: { [weak self] in self?.cardDragEnded(id) },
+                    forgetUndo: { [weak self] in self?.cards[id]?.forgetUndo() }
+                )
+                let host = NSHostingController(rootView: makeCard(id, hooks))
                 host.sizingOptions = []
-                host.view.autoresizingMask = []
-                cards[id] = host
+                cards[id] = CardContainer(host: host)
             }
-            guard let host = cards[id], let cell = attachment.attachmentCell as? ReferenceAttachmentCell else { continue }
-            let wanted = ceil(host.sizeThatFits(in: CGSize(width: width, height: 100_000)).height) + 8
+            guard let card = cards[id], let cell = attachment.attachmentCell as? ReferenceAttachmentCell else { continue }
+            let wanted = ceil(card.host.sizeThatFits(in: CGSize(width: width, height: 100_000)).height) + 8
             if abs(cell.height - wanted) > 0.5 {
                 cell.height = wanted
                 layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
@@ -345,16 +566,16 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         var placed = Set<UUID>()
         for (attachment, range) in found {
             let id = attachment.referenceID
-            guard placed.insert(id).inserted, let host = cards[id],
+            guard placed.insert(id).inserted, let card = cards[id],
                   let cell = attachment.attachmentCell as? ReferenceAttachmentCell else { continue }
             let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             let block = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
             let frame = NSRect(x: origin.x + block.minX, y: origin.y + block.minY + 4, width: width, height: cell.height - 8)
-            if host.view.frame != frame { host.view.frame = frame }
-            if host.view.superview !== self { addSubview(host.view) }
+            if card.frame != frame { card.frame = frame }
+            if card.superview !== self { addSubview(card) }
         }
-        for (id, host) in cards where !live.contains(id) {
-            host.view.removeFromSuperview()
+        for (id, card) in cards where !live.contains(id) {
+            card.removeFromSuperview()
             cards[id] = nil
         }
     }

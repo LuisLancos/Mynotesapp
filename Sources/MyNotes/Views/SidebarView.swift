@@ -36,6 +36,8 @@ private enum NamePrompt: Identifiable {
 
 /// Topics, groups and the built-in lists.
 struct SidebarView: View {
+    /// Off: no page is loaded to make a preview picture for a link.
+    @AppStorage("websitePreviews") private var websitePreviews = true
     @EnvironmentObject var store: NotesStore
     @EnvironmentObject var state: AppState
     @EnvironmentObject var actions: AppActions
@@ -332,6 +334,7 @@ struct SidebarView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+                Toggle("Show Previews of Websites", isOn: $websitePreviews)
                 Toggle("Open at Login", isOn: Binding(
                     get: { actions.launchesAtLogin },
                     set: { actions.setLaunchAtLogin($0) }

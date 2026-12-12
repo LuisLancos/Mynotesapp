@@ -146,6 +146,11 @@ struct FileThumbnail: View {
         return type.conforms(to: .image) || type.conforms(to: .audiovisualContent) || type.conforms(to: .pdf)
     }
 
+    /// Pictures are shown as themselves, at a size you can change.
+    static func isPicture(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .image) ?? false
+    }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .quaternaryLabelColor))

@@ -6,7 +6,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 
 - **Quick capture** — click the menu bar icon, or press `⌃⌥N` anywhere, and start typing. The first line is the title.
 - **Topics, groups and colours** — a note can be in several topics and several groups at once, and can carry a colour label. The tag button above a note ticks them and makes new topics. List notes by date edited, date created or title, and group the list by date created, topic or group.
-- **References inside the text** — paste a link, a file, a folder's path or a picture with `⌘V`, or drop one into a note. Each shows as a card right where you put it, with its own comment box, and pictures show as pictures. Backspace deletes a card, cut and paste moves it, and a note can hold as many as you like. `⌃⌥B` starts a note about the page open in your browser.
+- **References inside the text** — paste a link, a file, a folder's path or a picture with `⌘V`, or drop one into a note. Each shows as a card right where you put it, with its own comment box, and pictures show as pictures. Drag a card by the handle at its top right to put it on another line (Backspace deletes it, cut and paste moves it too), drag the corner of a picture to make it larger or smaller, and write as many lines of comments as you like (`⌘↩` goes back to the note). A link shows a small preview picture of its website; **Show Previews of Websites** in the settings menu turns that off. A note can hold as many references as you like. `⌃⌥B` starts a note about the page open in your browser.
 - **Pointers to files and folders** — a reference to a file keeps working after the file is renamed or moved on the same disk.
 - **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code and quotes, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
 - **Encrypted notes** — the padlock encrypts a note with your notes password (AES-256-GCM, key derived with PBKDF2). Encrypted notes lock again when the Mac sleeps or the screen locks, and ten minutes after the panel closes. The password is not stored and cannot be recovered.
@@ -54,7 +54,7 @@ swift test
 
 `~/Library/Application Support/MyNotes/notes.json` — one readable JSON file. Encrypted notes are stored in it as ciphertext; everything else is plain text.
 `notes.backup.json` beside it is a copy of the last file that loaded without problems.
-Pictures pasted from the clipboard are saved in the `Attachments` folder beside it.
+Pictures pasted from the clipboard are saved in the `Attachments` folder beside it. Preview pictures of websites are kept in the `Previews` folder; to make one, MyNotes loads the linked page once (none are made for encrypted notes).
 
 Deleted notes wait in the Trash for 30 days. A disappearing note goes to the Trash when its time comes; this can be changed to "delete immediately" from the gear menu.
 

@@ -50,10 +50,10 @@ enum FeatureCheck {
         return nil
     }
 
-    private static func type(_ text: String, into panel: NSPanel, keyCode: UInt16 = 0) {
+    private static func type(_ text: String, into panel: NSPanel, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) {
         for ch in text {
             if let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: panel.windowNumber, context: nil, characters: String(ch),
                 charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: keyCode) {
                 panel.sendEvent(event)
@@ -61,9 +61,27 @@ enum FeatureCheck {
         }
     }
 
+    /// A mouse press, drag and release, sent the way real ones arrive. Points are in the window.
+    private static func drag(from: NSPoint, to: NSPoint, in panel: NSPanel) {
+        func post(_ type: NSEvent.EventType, _ point: NSPoint) {
+            if let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        post(.leftMouseDown, from)
+        for step in 1...8 {
+            let t = CGFloat(step) / 8
+            post(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+        }
+        post(.leftMouseUp, to)
+    }
+
     private static func responder(_ panel: NSPanel) -> String {
         guard let responder = panel.firstResponder else { return "nil" }
         if let text = responder as? NSTextView, text.isFieldEditor { return "a text field" }
+        if responder is NSTextView, !(responder is NoteNSTextView) { return "a comment box" }
         return String(describing: Swift.type(of: responder))
     }
 
@@ -133,11 +151,16 @@ enum FeatureCheck {
             type("typed straight after pasting", into: panel)
         }
         step(0.5) {
-            print("CHECK comment: \"\(store.note(main)?.references.first?.comment ?? "<none>")\"")
+            // Return starts a new line in the comments; ⌘Return goes back to the note.
             type("\r", into: panel, keyCode: 36)
+            type("second line", into: panel)
+        }
+        step(0.5) {
+            print("CHECK comment: \(String(reflecting: store.note(main)?.references.first?.comment ?? "<none>"))")
+            type("\r", into: panel, keyCode: 36, modifiers: .command)
         }
         step(0.6) {
-            print("CHECK after Return: keyboard is in \(responder(panel))")
+            print("CHECK after ⌘Return: keyboard is in \(responder(panel))")
             // 2. More than one website: two addresses at once, then a link copied with its title, then a repeat.
             _ = editor?.takeIncoming(from: pasteboard(text: "https://example.org/second\nwww.example.net/third"))
             _ = editor?.takeIncoming(from: pasteboard(link: ("https://example.com/titled", "A Page With a Title")))
@@ -273,9 +296,122 @@ enum FeatureCheck {
                 editor.pasteSource = .general
             }
         }
+        var heights: [UUID: CGFloat] = [:]
+        var textBeforeMove = ""
+        var textBeforeTyping = ""
+        var referencesBeforeTyping = 0
         step(0.8) {
             shot("f1c-after-moving-a-card")
+            guard let editor, let note = store.note(main), let last = editor.cardIDs.last else { return }
+            // Drag a card to another line: here, the last card to just under the title.
+            let ns = editor.string as NSString
+            let underTitle = NSMaxRange(ns.lineRange(for: NSRange(location: 0, length: 0)))
+            let before = note.text
+            editor.moveCard(last, toLineStartAt: underTitle)
+            let moved = store.note(main)
+            let secondLine = moved?.text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? ""
+            print("CHECK move a card up: nowUnderTitle=\(secondLine == ReferenceMarks.mark(last)) references=\(note.references.count)→\(moved?.references.count ?? -1) title=\"\(moved?.title ?? "")\" firstCard=\(editor.cardIDs.first == last)")
+            // Where a drop lands: the top half of a line goes in front of it, below everything goes to the end.
+            let top = editor.lineStart(forDropAt: NSPoint(x: 40, y: 2))
+            let bottom = editor.lineStart(forDropAt: NSPoint(x: 40, y: editor.bounds.maxY + 50))
+            print("CHECK drop positions: top→\(top) belowEverything→\(bottom == (editor.string as NSString).length)")
+            textBeforeMove = before
         }
+        step(0.5) {
+            guard let editor, let last = editor.cardIDs.first else { return }
+            // Undo puts it back where it was; then it is moved down by hand again.
+            editor.undoManager?.undo()
+            print("CHECK undo the move: lastAgain=\(editor.cardIDs.last == last) references=\(store.note(main)?.references.count ?? -1) sameTextAsBefore=\(store.note(main)?.text == textBeforeMove)")
+            editor.undoManager?.redo()
+            editor.moveCard(last, toLineStartAt: (editor.string as NSString).length)
+            print("CHECK redo, then move it down: lastAgain=\(editor.cardIDs.last == last) references=\(store.note(main)?.references.count ?? -1)")
+        }
+        step(0.5) {
+            heights = editor?.cardFrames.mapValues(\.height) ?? [:]
+        }
+        var pictureRef: UUID?
+        var webRef: UUID?
+        step(0.8) {
+            guard let note = store.note(main) else { return }
+            // Make a picture smaller, and give a link four lines of comments.
+            pictureRef = note.references.first { $0.title == "diagram.png" }?.id
+            webRef = note.references.first { $0.location == "https://example.org/second" }?.id
+            if let pictureRef { store.updateReference(noteID: main, refID: pictureRef, touch: false) { $0.displayWidth = 90 } }
+            if let webRef { store.updateReference(noteID: main, refID: webRef) { $0.comment = "one\ntwo\nthree\nfour" } }
+        }
+        step(1.0) {
+            guard let editor, let pictureRef, let webRef else { print("CHECK resize: references not found"); return }
+            let now = editor.cardFrames.mapValues(\.height)
+            print("CHECK resize a picture: cardHeight \(Int(heights[pictureRef] ?? 0)) → \(Int(now[pictureRef] ?? 0)) keptOnDisk=\(store.note(main)?.references.first { $0.id == pictureRef }?.displayWidth ?? 0)")
+            print("CHECK more comment lines: cardHeight \(Int(heights[webRef] ?? 0)) → \(Int(now[webRef] ?? 0))")
+            if let range = Optional((editor.string as NSString).range(of: "\u{FFFC}")), range.location != NSNotFound { editor.scrollRangeToVisible(range) }
+        }
+        // Typing with cards in the note, then Undo: the typing goes, and nothing else does.
+        step(0.5) {
+            guard let editor else { return }
+            panel.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            textBeforeTyping = editor.string
+            referencesBeforeTyping = store.note(main)?.references.count ?? -1
+            type("xyz", into: panel)
+        }
+        step(0.5) {
+            guard let editor else { return }
+            let typed = editor.string.hasSuffix("xyz")
+            var undos = 0
+            while editor.string != textBeforeTyping, undos < 5, editor.undoManager?.canUndo == true {
+                editor.undoManager?.undo()
+                undos += 1
+            }
+            print("CHECK type then undo: typed=\(typed) backAfterUndos=\(undos) sameText=\(editor.string == textBeforeTyping) references=\(referencesBeforeTyping)→\(store.note(main)?.references.count ?? -1) cards=\(editor.cardIDs.count)")
+        }
+        // The same move with the mouse: press the second card's handle, drag above the first card, let go.
+        var orderBeforeDrag: [UUID] = []
+        step(0.5) {
+            guard let editor, editor.cardIDs.count > 1 else { return }
+            if let range = Optional((editor.string as NSString).range(of: "\u{FFFC}")), range.location != NSNotFound { editor.scrollRangeToVisible(range) }
+        }
+        step(0.5) {
+            guard let editor, editor.cardIDs.count > 1 else { return }
+            orderBeforeDrag = editor.cardIDs
+            let frames = editor.cardFrames
+            guard let first = frames[orderBeforeDrag[0]], let second = frames[orderBeforeDrag[1]] else { return }
+            let from = editor.convert(NSPoint(x: second.maxX - 18, y: second.minY + 16), to: nil)
+            let to = editor.convert(NSPoint(x: second.maxX - 18, y: first.minY + 6), to: nil)
+            drag(from: from, to: to, in: panel)
+        }
+        step(1.0) {
+            guard let editor, orderBeforeDrag.count > 1 else { return }
+            let now = editor.cardIDs
+            print("CHECK drag a card by its handle: secondIsNowFirst=\(now.first == orderBeforeDrag[1]) firstIsNowSecond=\(now.count > 1 && now[1] == orderBeforeDrag[0]) references=\(store.note(main)?.references.count ?? -1) cards=\(now.count)")
+            editor.undoManager?.undo()
+            print("CHECK undo the drag: orderBack=\(editor.cardIDs == orderBeforeDrag)")
+            if let pictureRef, let found = editor.cardFrames[pictureRef] { editor.scrollToVisible(found.insetBy(dx: 0, dy: -20)) }
+        }
+        step(0.6) { shot("f1e-picture-card") }
+        // Resizing with the mouse: press the corner handle of the picture (now 90 wide) and drag 60 to the right.
+        var heightBeforeResize: CGFloat = 0
+        step(0.3) {
+            guard let editor, let pictureRef, let card = editor.cardFrames[pictureRef] else { return }
+            heightBeforeResize = card.height
+            let from = editor.convert(NSPoint(x: card.minX + 82, y: card.minY + 47), to: nil)
+            drag(from: from, to: NSPoint(x: from.x + 60, y: from.y - 20), in: panel)
+        }
+        step(1.0) {
+            guard let editor, let pictureRef else { return }
+            let width = store.note(main)?.references.first { $0.id == pictureRef }?.displayWidth
+            print("CHECK resize a picture with the mouse: width 90 → \(width.map { String(Int($0)) } ?? "nil") cardHeight \(Int(heightBeforeResize)) → \(Int(editor.cardFrames[pictureRef]?.height ?? 0))")
+            shot("f1f-picture-resized")
+        }
+        step(6.0) { MainActor.assumeIsolated {
+            let previews = (store.note(main)?.references ?? []).filter { $0.kind == .web }.map { ref -> String in
+                let image = LinkPreviews.shared.cached(for: ref.location)
+                return "\(ref.location.replacingOccurrences(of: "https://", with: "")): \(image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none")"
+            }
+            print("CHECK link previews: \(previews)")
+            print("CHECK page's own preview picture: \(LinkPreviews.pictureAddress(in: "<head><meta content='https://cdn.example/p.png' property=\"og:image\"><meta name=\"twitter:image\" content=\"x\"></head>") ?? "none")")
+            shot("f1d-moved-resized-previews")
+        } }
         var inWork: UUID?
         step(0.8) {
             state.showFormatted = false

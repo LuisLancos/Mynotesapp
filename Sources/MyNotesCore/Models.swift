@@ -16,6 +16,8 @@ public struct Reference: Identifiable, Codable, Hashable {
     public var bookmark: Data?
     public var comment: String
     public var addedAt: Date
+    /// How wide a picture is shown in the note, when it has been resized by hand.
+    public var displayWidth: Double?
 
     public init(
         id: UUID = UUID(),
@@ -44,6 +46,7 @@ public struct Reference: Identifiable, Codable, Hashable {
         bookmark = try c.decodeIfPresent(Data.self, forKey: .bookmark)
         comment = try c.decodeIfPresent(String.self, forKey: .comment) ?? ""
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        displayWidth = try c.decodeIfPresent(Double.self, forKey: .displayWidth)
     }
 }
 
