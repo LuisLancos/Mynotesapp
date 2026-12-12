@@ -1,0 +1,59 @@
+import Foundation
+import MyNotesCore
+
+/// What the notes panel is showing right now. Kept apart from the stored library.
+final class AppState: ObservableObject {
+    @Published var filter: NoteFilter = .all
+    @Published var selection: Set<UUID> = []
+    @Published var search = ""
+    @Published var sort: NoteSort {
+        didSet { UserDefaults.standard.set(sort.rawValue, forKey: "sort") }
+    }
+    @Published var grouping: NoteGrouping {
+        didSet { UserDefaults.standard.set(grouping.rawValue, forKey: "grouping") }
+    }
+    @Published var sidebarVisible: Bool {
+        didSet { UserDefaults.standard.set(sidebarVisible, forKey: "sidebarVisible") }
+    }
+    /// When pinned, the panel stays open while you work in other apps.
+    @Published var pinned = false
+    /// Bumped to move the keyboard into the note editor or the search field.
+    @Published var focusEditorToken = 0
+    @Published var focusSearchToken = 0
+    /// A message shown across the top of the panel until dismissed.
+    @Published var notice: String?
+    /// Show notes formatted for reading instead of as editable text.
+    @Published var showFormatted = false
+    /// The reference whose comment box should take the keyboard, just after it was pasted or dropped.
+    @Published var focusReferenceID: UUID?
+    /// Pane sizes, set by dragging the dividers.
+    @Published var sidebarWidth: CGFloat {
+        didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth") }
+    }
+    @Published var listWidth: CGFloat {
+        didSet { UserDefaults.standard.set(Double(listWidth), forKey: "listWidth") }
+    }
+    @Published var referencesHeight: CGFloat {
+        didSet { UserDefaults.standard.set(Double(referencesHeight), forKey: "referencesHeight") }
+    }
+    /// The note whose editor should take the keyboard as soon as it appears.
+    var pendingFocusNote: UUID?
+
+    init() {
+        let defaults = UserDefaults.standard
+        sort = NoteSort(rawValue: defaults.string(forKey: "sort") ?? "") ?? .updated
+        grouping = NoteGrouping(rawValue: defaults.string(forKey: "grouping") ?? "") ?? .none
+        sidebarVisible = defaults.object(forKey: "sidebarVisible") as? Bool ?? true
+        func size(_ key: String, _ fallback: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {
+            guard let saved = defaults.object(forKey: key) as? Double else { return fallback }
+            return min(max(CGFloat(saved), range.lowerBound), range.upperBound)
+        }
+        sidebarWidth = size("sidebarWidth", 200, AppState.sidebarRange)
+        listWidth = size("listWidth", 310, AppState.listRange)
+        referencesHeight = size("referencesHeight", 236, AppState.referencesRange)
+    }
+
+    static let sidebarRange: ClosedRange<CGFloat> = 140...380
+    static let listRange: ClosedRange<CGFloat> = 200...560
+    static let referencesRange: ClosedRange<CGFloat> = 90...520
+}

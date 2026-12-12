@@ -1,0 +1,773 @@
+import Combine
+import CryptoKit
+import Foundation
+
+public enum NoteFilter: Hashable {
+    case all
+    case starred
+    case expiring
+    case unfiled
+    case trash
+    case encrypted
+    case color(NoteColor)
+    case topic(UUID)
+    case group(UUID)
+}
+
+public enum NoteSort: String, CaseIterable, Identifiable {
+    case updated, created, title
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .updated: return "Date Edited"
+        case .created: return "Date Created"
+        case .title: return "Title"
+        }
+    }
+}
+
+public enum NoteGrouping: String, CaseIterable, Identifiable {
+    case none, created, topic, group
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .none: return "None"
+        case .created: return "Date Created"
+        case .topic: return "Topic"
+        case .group: return "Group"
+        }
+    }
+}
+
+public struct NoteSection: Identifiable {
+    public var id: String
+    public var title: String
+    public var notes: [Note]
+}
+
+public struct NoteCounts {
+    public var all = 0
+    public var starred = 0
+    public var expiring = 0
+    public var unfiled = 0
+    public var trash = 0
+    public var encrypted = 0
+    public var byColor: [NoteColor: Int] = [:]
+    public var byTopic: [UUID: Int] = [:]
+    public var byGroup: [UUID: Int] = [:]
+}
+
+public struct SweepResult: Equatable {
+    public var expired = 0
+    public var purged = 0
+}
+
+/// Holds the library in memory and keeps the JSON file on disk in step with it.
+public final class NotesStore: ObservableObject {
+    @Published public private(set) var library: Library
+    @Published public var lastError: String?
+
+    public let fileURL: URL
+    /// True when no library file existed at launch.
+    public let isNewLibrary: Bool
+    public var now: () -> Date
+    public var calendar: Calendar
+
+    private let saveDelay: TimeInterval
+    private var pendingSave: DispatchWorkItem?
+
+    /// The key for encrypted notes, held only in memory and only while they are unlocked.
+    private var vaultKey: SymmetricKey?
+    /// True while encrypted notes can be read and edited.
+    @Published public private(set) var isUnlocked = false
+    /// How much work turning the password into a key takes. Tests lower it to stay quick.
+    public var passwordIterations = NoteVault.defaultIterations
+
+    public init(
+        fileURL: URL,
+        saveDelay: TimeInterval = 0.6,
+        now: @escaping () -> Date = Date.init,
+        calendar: Calendar = .current
+    ) {
+        self.fileURL = fileURL
+        self.saveDelay = saveDelay
+        self.now = now
+        self.calendar = calendar
+
+        let fm = FileManager.default
+        let dir = fileURL.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var loaded = Library()
+        var isNew = false
+        var problem: String?
+        if fm.fileExists(atPath: fileURL.path) {
+            do {
+                loaded = try LibraryCoding.decode(try Data(contentsOf: fileURL))
+                // Keep the last file that loaded cleanly, in case a later save goes wrong.
+                let backup = dir.appendingPathComponent("notes.backup.json")
+                try? fm.removeItem(at: backup)
+                try? fm.copyItem(at: fileURL, to: backup)
+            } catch {
+                // Never overwrite a file we could not read: set it aside and start empty.
+                let aside = dir.appendingPathComponent("notes.unreadable-\(Int(now().timeIntervalSince1970)).json")
+                try? fm.moveItem(at: fileURL, to: aside)
+                problem = "Your notes file could not be read. It was kept as \(aside.lastPathComponent) and a new, empty library was started. (\(error.localizedDescription))"
+            }
+        } else {
+            isNew = true
+        }
+        self.library = loaded
+        self.isNewLibrary = isNew
+        self.lastError = problem
+    }
+
+    // MARK: Saving
+
+    private func scheduleSave() {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveNow() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
+    }
+
+    /// Writes any pending change to disk now.
+    public func flush() {
+        guard pendingSave != nil else { return }
+        saveNow()
+    }
+
+    private func saveNow() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        do {
+            try LibraryCoding.encode(library).write(to: fileURL, options: .atomic)
+        } catch {
+            lastError = "Could not save your notes: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Lookup
+
+    private func index(of id: UUID) -> Int? {
+        library.notes.firstIndex { $0.id == id }
+    }
+
+    public func note(_ id: UUID) -> Note? {
+        index(of: id).map { library.notes[$0] }
+    }
+
+    public func notes(withIDs ids: Set<UUID>) -> [Note] {
+        library.notes.filter { ids.contains($0.id) }
+    }
+
+    /// Every note that is not in the Trash.
+    public var activeNotes: [Note] {
+        library.notes.filter { !$0.isTrashed }
+    }
+
+    public func topic(_ id: UUID?) -> Topic? {
+        guard let id else { return nil }
+        return library.topics.first { $0.id == id }
+    }
+
+    public var topicNames: [UUID: String] {
+        Dictionary(library.topics.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    public var sortedGroups: [TopicGroup] {
+        library.groups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Topics in the given group, or the topics that belong to no group when `groupID` is nil.
+    public func topics(inGroup groupID: UUID?) -> [Topic] {
+        let known = Set(library.groups.map(\.id))
+        return library.topics
+            .filter { topic in
+                if let groupID { return topic.groupID == groupID }
+                return topic.groupID == nil || !known.contains(topic.groupID!)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    // MARK: Notes
+
+    @discardableResult
+    public func createNote(text: String = "", topicID: UUID? = nil, groupID: UUID? = nil) -> UUID {
+        let note = Note(text: text, createdAt: now(), topicID: topicID, groupIDs: groupID.map { [$0] } ?? [])
+        library.notes.append(note)
+        scheduleSave()
+        return note.id
+    }
+
+    /// Changes one note. `touch` marks it as edited, which moves it up a list sorted by edit date.
+    public func updateNote(_ id: UUID, touch: Bool = true, _ body: (inout Note) -> Void) {
+        guard let i = index(of: id) else { return }
+        var note = library.notes[i]
+        body(&note)
+        settle(&note, from: library.notes[i])
+        guard note != library.notes[i] else { return }
+        if touch { note.updatedAt = now() }
+        library.notes[i] = note
+        scheduleSave()
+    }
+
+    public func setText(_ id: UUID, _ text: String) {
+        updateNote(id) { $0.text = text }
+    }
+
+    private func updateNotes(_ ids: Set<UUID>, _ body: (inout Note) -> Void) {
+        guard !ids.isEmpty else { return }
+        var notes = library.notes
+        var changed = false
+        for i in notes.indices where ids.contains(notes[i].id) {
+            let before = notes[i]
+            body(&notes[i])
+            settle(&notes[i], from: before)
+            if notes[i] != before { changed = true }
+        }
+        guard changed else { return }
+        library.notes = notes
+        scheduleSave()
+    }
+
+    public func setStarred(_ ids: Set<UUID>, _ starred: Bool) {
+        updateNotes(ids) { $0.starred = starred }
+    }
+
+    /// Files the notes under this one topic only, or under none.
+    public func setTopic(_ ids: Set<UUID>, _ topicID: UUID?) {
+        updateNotes(ids) { $0.topicIDs = topicID.map { [$0] } ?? [] }
+    }
+
+    /// Takes the notes out of every topic and group.
+    public func clearTopicsAndGroups(_ ids: Set<UUID>) {
+        updateNotes(ids) {
+            $0.topicIDs = []
+            $0.groupIDs = []
+        }
+    }
+
+    /// Puts the notes in a group directly, keeping the topics and groups they already have.
+    public func assignGroup(_ groupID: UUID, to ids: Set<UUID>) {
+        guard library.groups.contains(where: { $0.id == groupID }) else { return }
+        updateNotes(ids) { if !$0.groupIDs.contains(groupID) { $0.groupIDs.append(groupID) } }
+    }
+
+    public func unassignGroup(_ groupID: UUID, from ids: Set<UUID>) {
+        updateNotes(ids) { $0.groupIDs.removeAll { $0 == groupID } }
+    }
+
+    /// Adds a topic to the notes, keeping the topics they already have.
+    public func assignTopic(_ topicID: UUID, to ids: Set<UUID>) {
+        guard library.topics.contains(where: { $0.id == topicID }) else { return }
+        updateNotes(ids) { if !$0.topicIDs.contains(topicID) { $0.topicIDs.append(topicID) } }
+    }
+
+    public func unassignTopic(_ topicID: UUID, from ids: Set<UUID>) {
+        updateNotes(ids) { $0.topicIDs.removeAll { $0 == topicID } }
+    }
+
+    public func setColor(_ ids: Set<UUID>, _ color: NoteColor?) {
+        updateNotes(ids) { $0.color = color }
+    }
+
+    /// Makes the notes disappear at `date`, or keeps them for good when `date` is nil.
+    public func setExpiry(_ ids: Set<UUID>, _ date: Date?) {
+        updateNotes(ids) { $0.expiresAt = date }
+    }
+
+    /// Removes a note that has no text and no references. Returns true if it was removed.
+    @discardableResult
+    public func discardIfEmpty(_ id: UUID) -> Bool {
+        guard let i = index(of: id), library.notes[i].isEmpty else { return false }
+        library.notes.remove(at: i)
+        scheduleSave()
+        return true
+    }
+
+    // MARK: Trash
+
+    public func trash(_ ids: Set<UUID>) {
+        let t = now()
+        updateNotes(ids) { if $0.deletedAt == nil { $0.deletedAt = t } }
+    }
+
+    public func restore(_ ids: Set<UUID>) {
+        let t = now()
+        updateNotes(ids) { note in
+            note.deletedAt = nil
+            // A note that expired would vanish again at the next sweep, so restoring keeps it.
+            if let e = note.expiresAt, e <= t { note.expiresAt = nil }
+        }
+    }
+
+    public func deletePermanently(_ ids: Set<UUID>) {
+        let before = library.notes.count
+        library.notes.removeAll { ids.contains($0.id) }
+        if library.notes.count != before { scheduleSave() }
+    }
+
+    public func emptyTrash() {
+        deletePermanently(Set(library.notes.filter(\.isTrashed).map(\.id)))
+    }
+
+    /// Makes expired notes disappear and empties old Trash. Safe to call often.
+    @discardableResult
+    public func sweep() -> SweepResult {
+        let t = now()
+        var result = SweepResult()
+        var notes = library.notes
+        let action = library.settings.expiredAction
+        let retention = TimeInterval(max(library.settings.trashRetentionDays, 0)) * 86_400
+
+        notes.removeAll { note in
+            if let deleted = note.deletedAt {
+                if t.timeIntervalSince(deleted) >= retention {
+                    result.purged += 1
+                    return true
+                }
+                return false
+            }
+            if let e = note.expiresAt, e <= t, action == .delete {
+                result.expired += 1
+                return true
+            }
+            return false
+        }
+        if action == .trash {
+            for i in notes.indices where notes[i].deletedAt == nil {
+                if let e = notes[i].expiresAt, e <= t {
+                    notes[i].deletedAt = t
+                    result.expired += 1
+                }
+            }
+        }
+        if result != SweepResult() {
+            library.notes = notes
+            scheduleSave()
+        }
+        return result
+    }
+
+    // MARK: Topics and groups
+
+    @discardableResult
+    public func addTopic(name: String, groupID: UUID? = nil) -> UUID {
+        let topic = Topic(name: name.trimmingCharacters(in: .whitespacesAndNewlines), groupID: groupID)
+        library.topics.append(topic)
+        scheduleSave()
+        return topic.id
+    }
+
+    public func renameTopic(_ id: UUID, to name: String) {
+        guard let i = library.topics.firstIndex(where: { $0.id == id }) else { return }
+        library.topics[i].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        scheduleSave()
+    }
+
+    public func moveTopic(_ id: UUID, toGroup groupID: UUID?) {
+        guard let i = library.topics.firstIndex(where: { $0.id == id }) else { return }
+        library.topics[i].groupID = groupID
+        scheduleSave()
+    }
+
+    /// Removes the topic. Its notes are kept and end up with no topic.
+    public func deleteTopic(_ id: UUID) {
+        var lib = library
+        lib.topics.removeAll { $0.id == id }
+        for i in lib.notes.indices where lib.notes[i].topicIDs.contains(id) {
+            lib.notes[i].topicIDs.removeAll { $0 == id }
+        }
+        library = lib
+        scheduleSave()
+    }
+
+    public func setTopicColor(_ id: UUID, _ color: NoteColor?) {
+        guard let i = library.topics.firstIndex(where: { $0.id == id }), library.topics[i].color != color else { return }
+        library.topics[i].color = color
+        scheduleSave()
+    }
+
+    @discardableResult
+    public func addGroup(name: String) -> UUID {
+        let group = TopicGroup(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        library.groups.append(group)
+        scheduleSave()
+        return group.id
+    }
+
+    public func renameGroup(_ id: UUID, to name: String) {
+        guard let i = library.groups.firstIndex(where: { $0.id == id }) else { return }
+        library.groups[i].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        scheduleSave()
+    }
+
+    /// Removes the group. Its topics are kept and end up outside any group.
+    public func deleteGroup(_ id: UUID) {
+        var lib = library
+        lib.groups.removeAll { $0.id == id }
+        for i in lib.topics.indices where lib.topics[i].groupID == id {
+            lib.topics[i].groupID = nil
+        }
+        for i in lib.notes.indices where lib.notes[i].groupIDs.contains(id) {
+            lib.notes[i].groupIDs.removeAll { $0 == id }
+        }
+        library = lib
+        scheduleSave()
+    }
+
+    // MARK: References
+
+    public func addReference(_ reference: Reference, to noteID: UUID) {
+        updateNote(noteID) { $0.references.append(reference) }
+    }
+
+    public func updateReference(noteID: UUID, refID: UUID, touch: Bool = true, _ body: (inout Reference) -> Void) {
+        updateNote(noteID, touch: touch) { note in
+            guard let i = note.references.firstIndex(where: { $0.id == refID }) else { return }
+            body(&note.references[i])
+        }
+    }
+
+    public func removeReference(noteID: UUID, refID: UUID) {
+        updateNote(noteID) { $0.references.removeAll { $0.id == refID } }
+    }
+
+    // MARK: Encrypted notes
+
+    /// True once a password for encrypted notes has been set.
+    public var hasVault: Bool { library.vault != nil }
+
+    /// Keeps an encrypted note's ciphertext in step with its contents, and refuses changes while it is locked.
+    private func settle(_ note: inout Note, from before: Note) {
+        guard note.sealed != nil, before.sealed != nil else { return }
+        guard note.text != before.text || note.references != before.references else { return }
+        if note.isOpen, let key = vaultKey,
+           let sealed = try? NoteVault.seal(text: note.text, references: note.references, key: key) {
+            note.sealed = sealed
+        } else {
+            note.text = before.text
+            note.references = before.references
+        }
+    }
+
+    /// Replaces the file kept from the last clean load, so it cannot hold text that has since been encrypted.
+    private func refreshBackup() {
+        saveNow()
+        let backup = fileURL.deletingLastPathComponent().appendingPathComponent("notes.backup.json")
+        guard FileManager.default.fileExists(atPath: backup.path) else { return }
+        try? FileManager.default.removeItem(at: backup)
+        try? FileManager.default.copyItem(at: fileURL, to: backup)
+    }
+
+    /// Sets the password for encrypted notes. Only for a library that has none yet.
+    @discardableResult
+    public func createVault(password: String) -> Bool {
+        guard library.vault == nil, !password.isEmpty,
+              let made = try? NoteVault.create(password: password, iterations: passwordIterations)
+        else { return false }
+        library.vault = made.record
+        vaultKey = made.key
+        isUnlocked = true
+        saveNow()
+        return true
+    }
+
+    /// Opens every encrypted note for reading and editing. Returns false when the password is wrong.
+    @discardableResult
+    public func unlock(password: String) -> Bool {
+        guard let record = library.vault, let key = NoteVault.open(record, password: password) else { return false }
+        vaultKey = key
+        var notes = library.notes
+        for i in notes.indices {
+            guard let sealed = notes[i].sealed, !notes[i].isOpen,
+                  let content = try? NoteVault.unseal(sealed, key: key)
+            else { continue }
+            notes[i].text = content.text
+            notes[i].references = content.references
+            notes[i].isOpen = true
+        }
+        library.notes = notes
+        isUnlocked = true
+        return true
+    }
+
+    /// Closes every encrypted note again and forgets the key until the password is next entered.
+    public func lock() {
+        guard isUnlocked else { return }
+        flush()
+        var notes = library.notes
+        for i in notes.indices where notes[i].sealed != nil {
+            notes[i].text = ""
+            notes[i].references = []
+            notes[i].isOpen = false
+        }
+        library.notes = notes
+        vaultKey = nil
+        isUnlocked = false
+    }
+
+    /// Encrypts the notes. Needs the notes to be unlocked. Returns how many were encrypted.
+    @discardableResult
+    public func encrypt(_ ids: Set<UUID>) -> Int {
+        guard let key = vaultKey else { return 0 }
+        var notes = library.notes
+        var count = 0
+        for i in notes.indices where ids.contains(notes[i].id) && notes[i].sealed == nil {
+            guard let sealed = try? NoteVault.seal(text: notes[i].text, references: notes[i].references, key: key) else { continue }
+            notes[i].sealed = sealed
+            notes[i].isOpen = true
+            count += 1
+        }
+        guard count > 0 else { return 0 }
+        library.notes = notes
+        refreshBackup()
+        return count
+    }
+
+    /// Turns encrypted notes back into ordinary ones. Needs the notes to be unlocked.
+    @discardableResult
+    public func removeEncryption(_ ids: Set<UUID>) -> Int {
+        guard vaultKey != nil else { return 0 }
+        var notes = library.notes
+        var count = 0
+        for i in notes.indices where ids.contains(notes[i].id) && notes[i].sealed != nil && notes[i].isOpen {
+            notes[i].sealed = nil
+            notes[i].isOpen = false
+            count += 1
+        }
+        guard count > 0 else { return 0 }
+        library.notes = notes
+        scheduleSave()
+        return count
+    }
+
+    /// Changes the password. Returns false when the current password is wrong.
+    @discardableResult
+    public func changePassword(from current: String, to new: String) -> Bool {
+        guard let record = library.vault, !new.isEmpty,
+              let key = NoteVault.open(record, password: current),
+              let rewrapped = try? NoteVault.rewrap(key, password: new, iterations: passwordIterations)
+        else { return false }
+        library.vault = rewrapped
+        refreshBackup()
+        return true
+    }
+
+    // MARK: Settings
+
+    public func setExpiredAction(_ action: ExpiredAction) {
+        guard library.settings.expiredAction != action else { return }
+        library.settings.expiredAction = action
+        scheduleSave()
+    }
+
+    // MARK: Import
+
+    /// Adds imported notes, skipping any that were imported before. Returns how many were added and skipped.
+    @discardableResult
+    public func importNotes(_ imported: [ImportedNote], source: String) -> (added: Int, skipped: Int) {
+        var known = Set(library.notes.compactMap(\.sourceID))
+        var added: [Note] = []
+        var skipped = 0
+        for item in imported {
+            let sourceID = "\(source):\(item.key)"
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if known.contains(sourceID) || text.isEmpty {
+                skipped += 1
+                continue
+            }
+            known.insert(sourceID)
+            added.append(Note(
+                text: text,
+                createdAt: item.created,
+                updatedAt: item.modified,
+                starred: item.starred,
+                sourceID: sourceID
+            ))
+        }
+        if !added.isEmpty {
+            library.notes.append(contentsOf: added)
+            scheduleSave()
+        }
+        return (added.count, skipped)
+    }
+
+    // MARK: Queries
+
+    private func matches(_ note: Note, _ filter: NoteFilter, groupOfTopic: [UUID: UUID]) -> Bool {
+        if case .trash = filter { return note.isTrashed }
+        guard !note.isTrashed else { return false }
+        switch filter {
+        case .all, .trash: return true
+        case .starred: return note.starred
+        case .expiring: return note.expiresAt != nil
+        case .encrypted: return note.isEncrypted
+        case .color(let color): return note.color == color
+        case .unfiled: return note.topicIDs.isEmpty && note.groupIDs.isEmpty
+        case .topic(let id): return note.topicIDs.contains(id)
+        case .group(let id): return note.groupIDs.contains(id) || note.topicIDs.contains { groupOfTopic[$0] == id }
+        }
+    }
+
+    private var groupOfTopic: [UUID: UUID] {
+        var map: [UUID: UUID] = [:]
+        for topic in library.topics {
+            if let g = topic.groupID { map[topic.id] = g }
+        }
+        return map
+    }
+
+    /// Every group the note is in: the ones it was put in directly and the groups of its topics.
+    public func groupIDs(of note: Note) -> Set<UUID> {
+        let map = groupOfTopic
+        let known = Set(library.groups.map(\.id))
+        return Set(note.groupIDs + note.topicIDs.compactMap { map[$0] }).intersection(known)
+    }
+
+    private func matchesSearch(_ note: Note, tokens: [String], topicNames: [UUID: String]) -> Bool {
+        guard !tokens.isEmpty else { return true }
+        var haystack = note.text
+        for ref in note.references {
+            haystack += "\n\(ref.title)\n\(ref.location)\n\(ref.comment)"
+        }
+        for id in note.topicIDs {
+            if let name = topicNames[id] { haystack += "\n\(name)" }
+        }
+        for id in note.groupIDs {
+            if let name = library.groups.first(where: { $0.id == id })?.name { haystack += "\n\(name)" }
+        }
+        return tokens.allSatisfy {
+            haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    /// The notes to show for a filter and search text, in the chosen order.
+    public func notes(filter: NoteFilter, search: String = "", sort: NoteSort = .updated) -> [Note] {
+        let groups = groupOfTopic
+        let names = topicNames
+        let tokens = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        var result = library.notes.filter {
+            matches($0, filter, groupOfTopic: groups) && matchesSearch($0, tokens: tokens, topicNames: names)
+        }
+        if case .expiring = filter {
+            // Soonest to disappear first.
+            result.sort { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
+            return result
+        }
+        if case .trash = filter {
+            result.sort { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
+            return result
+        }
+        switch sort {
+        case .updated: result.sort { $0.updatedAt > $1.updatedAt }
+        case .created: result.sort { $0.createdAt > $1.createdAt }
+        case .title:
+            result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+        return result
+    }
+
+    public func counts() -> NoteCounts {
+        let groups = groupOfTopic
+        var c = NoteCounts()
+        for note in library.notes {
+            if note.isTrashed {
+                c.trash += 1
+                continue
+            }
+            c.all += 1
+            if note.starred { c.starred += 1 }
+            if note.expiresAt != nil { c.expiring += 1 }
+            if note.isEncrypted { c.encrypted += 1 }
+            if let color = note.color { c.byColor[color, default: 0] += 1 }
+            if note.topicIDs.isEmpty && note.groupIDs.isEmpty { c.unfiled += 1 }
+            for topicID in Set(note.topicIDs) { c.byTopic[topicID, default: 0] += 1 }
+            // A note with two topics in the same group still counts once for that group.
+            for g in Set(note.groupIDs + note.topicIDs.compactMap { groups[$0] }) { c.byGroup[g, default: 0] += 1 }
+        }
+        return c
+    }
+
+    /// Splits notes into titled sections. The order of notes inside a section is kept.
+    public func sections(_ notes: [Note], grouping: NoteGrouping) -> [NoteSection] {
+        switch grouping {
+        case .none:
+            return [NoteSection(id: "all", title: "", notes: notes)]
+
+        case .created:
+            let today = calendar.startOfDay(for: now())
+            let monthFormatter = DateFormatter()
+            monthFormatter.calendar = calendar
+            monthFormatter.timeZone = calendar.timeZone
+            monthFormatter.dateFormat = "MMMM yyyy"
+            var order: [String] = []
+            var newest: [String: Date] = [:]
+            var buckets: [String: [Note]] = [:]
+            for note in notes {
+                let day = calendar.startOfDay(for: note.createdAt)
+                let age = calendar.dateComponents([.day], from: day, to: today).day ?? 0
+                let title: String
+                switch age {
+                case ...0: title = "Today"
+                case 1: title = "Yesterday"
+                case 2..<7: title = "Previous 7 Days"
+                case 7..<30: title = "Previous 30 Days"
+                default: title = monthFormatter.string(from: note.createdAt)
+                }
+                if buckets[title] == nil { order.append(title) }
+                buckets[title, default: []].append(note)
+                newest[title] = max(newest[title] ?? .distantPast, note.createdAt)
+            }
+            return order
+                .sorted { (newest[$0] ?? .distantPast) > (newest[$1] ?? .distantPast) }
+                .map { NoteSection(id: "created-\($0)", title: $0, notes: buckets[$0] ?? []) }
+
+        case .topic:
+            let names = topicNames
+            // A note with several topics is listed once, under the first of them by name.
+            return namedSections(notes, prefix: "topic", fallback: "No Topic") { note in
+                note.topicIDs.compactMap { id in names[id].map { (id, $0) } }
+                    .min { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+            }
+
+        case .group:
+            let groupOf = groupOfTopic
+            let groupNames = Dictionary(library.groups.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+            return namedSections(notes, prefix: "group", fallback: "No Group") { note in
+                (note.groupIDs + note.topicIDs.compactMap { groupOf[$0] })
+                    .compactMap { g in groupNames[g].map { (g, $0) } }
+                    .min { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+            }
+        }
+    }
+
+    private func namedSections(
+        _ notes: [Note],
+        prefix: String,
+        fallback: String,
+        key: (Note) -> (UUID, String)?
+    ) -> [NoteSection] {
+        var named: [UUID: (name: String, notes: [Note])] = [:]
+        var rest: [Note] = []
+        for note in notes {
+            if let (id, name) = key(note) {
+                named[id, default: (name, [])].notes.append(note)
+            } else {
+                rest.append(note)
+            }
+        }
+        var sections = named
+            .sorted { $0.value.name.localizedCaseInsensitiveCompare($1.value.name) == .orderedAscending }
+            .map { NoteSection(id: "\(prefix)-\($0.key.uuidString)", title: $0.value.name, notes: $0.value.notes) }
+        if !rest.isEmpty {
+            sections.append(NoteSection(id: "\(prefix)-none", title: fallback, notes: rest))
+        }
+        return sections
+    }
+}

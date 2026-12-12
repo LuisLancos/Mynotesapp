@@ -1,0 +1,268 @@
+import AppKit
+import MyNotesCore
+import WebKit
+
+/// Development aid, run with MYNOTES_CHECK_FEATURES set alongside MYNOTES_SNAPSHOT_DIR and a scratch
+/// MYNOTES_DATA_DIR: drives pasting, dropping, topics, encryption and the formatted view the way the
+/// interface does, prints what happened and saves pictures. It never touches the real clipboard.
+enum FeatureCheck {
+    /// Stands in for a drag from another app, carrying its own private pasteboard.
+    private final class FakeDrag: NSObject, NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        init(_ pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { [.copy, .link, .generic] }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func resetSpringLoading() {}
+    }
+
+    private static func pasteboard(text: String? = nil, files: [URL] = [], link: (String, String)? = nil) -> NSPasteboard {
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboard.clearContents()
+        if let text { pasteboard.setString(text, forType: .string) }
+        if !files.isEmpty { pasteboard.writeObjects(files.map { $0 as NSURL }) }
+        if let link {
+            let item = NSPasteboardItem()
+            item.setString(link.0, forType: .URL)
+            item.setString(link.1, forType: NSPasteboard.PasteboardType("public.url-name"))
+            item.setString(link.0, forType: .string)
+            pasteboard.writeObjects([item])
+        }
+        return pasteboard
+    }
+
+    private static func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? {
+        guard let view else { return nil }
+        if let match = view as? T { return match }
+        for sub in view.subviews {
+            if let found = find(type, in: sub) { return found }
+        }
+        return nil
+    }
+
+    private static func type(_ text: String, into panel: NSPanel, keyCode: UInt16 = 0) {
+        for ch in text {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: String(ch),
+                charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: keyCode) {
+                panel.sendEvent(event)
+            }
+        }
+    }
+
+    private static func responder(_ panel: NSPanel) -> String {
+        guard let responder = panel.firstResponder else { return "nil" }
+        if let text = responder as? NSTextView, text.isFieldEditor { return "a text field" }
+        return String(describing: Swift.type(of: responder))
+    }
+
+    static func run(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {
+        let panel = panelController.panel
+        // Pane sizes are remembered between runs; put back whatever was there when the check ends.
+        let sizes = (state.sidebarWidth, state.listWidth, state.referencesHeight)
+        var steps: [(delay: TimeInterval, run: () -> Void)] = []
+        func step(_ delay: TimeInterval, _ run: @escaping () -> Void) { steps.append((delay, run)) }
+        func shot(_ name: String) { Snapshotter.capture(panel.contentView, to: out.appendingPathComponent(name + ".png")) }
+        var editor: NoteNSTextView? { find(NoteNSTextView.self, in: panel.contentView) }
+
+        // A picture and a text file to point at.
+        let files = out.appendingPathComponent("files", isDirectory: true)
+        try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("diagram.png")
+        let image = NSImage(size: NSSize(width: 320, height: 200), flipped: false) { rect in
+            NSGradient(starting: .systemTeal, ending: .systemIndigo)?.draw(in: rect, angle: 30)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 110, y: 50, width: 100, height: 100)).fill()
+            return true
+        }
+        if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+            try? rep.representation(using: .png, properties: [:])?.write(to: picture)
+        }
+        let script = files.appendingPathComponent("tool.py")
+        try? "print('hello')\n".write(to: script, atomically: true, encoding: .utf8)
+
+        let work = store.addGroup(name: "Work")
+        let personal = store.addGroup(name: "Personal")
+        let cortex = store.addTopic(name: "Cortex", groupID: work)
+        let ideas = store.addTopic(name: "Ideas")
+        store.setTopicColor(cortex, .blue)
+        let main = store.createNote(text: """
+            Menu bar note apps
+
+            ## What matters
+            - quick capture from **any** app
+            - references with *comments*
+            - [x] disappearing notes
+
+            Run `swift test` before shipping. ~~Old idea~~
+
+            > Keep it small.
+            """)
+        store.assignTopic(cortex, to: [main])
+        store.assignTopic(ideas, to: [main])
+        store.assignGroup(personal, to: [main])
+        store.setColor([main], .orange)
+        let json = store.createNote(text: #"{"name":"MyNotes","tags":["a","b"],"nested":{"ok":true}}"#)
+        store.setColor([json], .green)
+
+        step(0.5) {
+            state.pinned = true
+            panelController.show()
+            state.selection = [main]
+        }
+        step(1.0) {
+            print("CHECK editor class: \(editor.map { String(describing: Swift.type(of: $0)) } ?? "not found") dropsOnIcon=\(panelController.acceptsDropsOnIcon)")
+            print("CHECK several topics: topicFilters=\([cortex, ideas].map { store.notes(filter: .topic($0)).contains { $0.id == main } }) groups(work via topic, personal direct)=\([work, personal].map { store.notes(filter: .group($0)).contains { $0.id == main } }) label=\"\(EditorView.filedUnder(store.note(main)!, in: store))\"")
+            // 1. Paste a web address copied from the address bar.
+            let took = editor?.takeIncoming(from: pasteboard(text: "https://example.com/first-page")) ?? false
+            print("CHECK paste link: taken=\(took) references=\(store.note(main)?.references.map(\.location) ?? []) noteTextChanged=\(store.note(main)?.text.contains("example.com") ?? false)")
+        }
+        step(0.9) {
+            print("CHECK after paste: keyboard is in \(responder(panel)) panelIsKey=\(panel.isKeyWindow)")
+            type("typed straight after pasting", into: panel)
+        }
+        step(0.5) {
+            print("CHECK comment: \"\(store.note(main)?.references.first?.comment ?? "<none>")\"")
+            type("\r", into: panel, keyCode: 36)
+        }
+        step(0.6) {
+            print("CHECK after Return: keyboard is in \(responder(panel))")
+            // 2. More than one website: two addresses at once, then a link copied with its title, then a repeat.
+            _ = editor?.takeIncoming(from: pasteboard(text: "https://example.org/second\nwww.example.net/third"))
+            _ = editor?.takeIncoming(from: pasteboard(link: ("https://example.com/titled", "A Page With a Title")))
+            _ = editor?.takeIncoming(from: pasteboard(text: "https://example.com/first-page"))
+            let refs = store.note(main)?.references ?? []
+            print("CHECK several websites: \(refs.count) references, titled=\(refs.contains { $0.title == "A Page With a Title" }), repeat ignored=\(refs.filter { $0.location == "https://example.com/first-page" }.count == 1)")
+            // Ordinary text must still paste as text.
+            let plain = editor?.takeIncoming(from: pasteboard(text: "see https://example.com for details")) ?? true
+            print("CHECK ordinary text is left alone: taken=\(plain)")
+        }
+        step(0.6) {
+            // 3. Drop a picture and a folder on the note text.
+            let drag = FakeDrag(pasteboard(files: [picture, files]))
+            let entered = editor?.draggingEntered(drag) ?? []
+            let dropped = editor?.performDragOperation(drag) ?? false
+            let refs = store.note(main)?.references ?? []
+            print("CHECK drop on note: accepts=\(entered == .copy) dropped=\(dropped) kinds=\(refs.suffix(2).map { "\($0.kind.rawValue):\($0.title)" })")
+        }
+        step(1.5) {
+            print("CHECK after drop: keyboard is in \(responder(panel))")
+            shot("f1-note-with-references")
+            // 4. Formatting buttons.
+            if let editor {
+                let ns = editor.string as NSString
+                editor.setSelectedRange(ns.range(of: "quick capture"))
+                editor.applyFormat(.bold)
+                editor.setSelectedRange(ns.range(of: "Keep it small."))
+            }
+        }
+        step(0.4) {
+            editor?.applyFormat(.heading)
+            let text = store.note(main)?.text ?? ""
+            print("CHECK formatting: bold=\(text.contains("**quick capture**")) heading=\(text.contains("# > Keep it small.") || text.contains("# Keep it small."))")
+            editor?.undoManager?.undo()
+            state.showFormatted = true
+        }
+        step(2.0) {
+            shot("f2-formatted")
+            if let web = Snapshotter.findWebView(in: panel.contentView) {
+                web.takeSnapshot(with: nil) { image, _ in
+                    guard let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return }
+                    try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("f2-formatted-page.png"))
+                }
+            }
+            state.selection = [json]
+        }
+        step(1.5) {
+            if let web = Snapshotter.findWebView(in: panel.contentView) {
+                web.takeSnapshot(with: nil) { image, _ in
+                    guard let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return }
+                    try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("f3-json-page.png"))
+                }
+            }
+        }
+        var inWork: UUID?
+        step(0.8) {
+            state.showFormatted = false
+            // 5. A note made while looking at a group belongs to that group only.
+            state.filter = .group(work)
+            inWork = actions.newNote(text: "Made inside Work")
+        }
+        step(0.8) {
+            let id = inWork ?? UUID()
+            print("CHECK new note in a group: inWork=\(store.notes(filter: .group(work)).contains { $0.id == id }) inPersonal=\(store.notes(filter: .group(personal)).contains { $0.id == id }) noTopic=\(store.notes(filter: .unfiled).contains { $0.id == id })")
+            state.filter = .all
+            // 6. Opening a picture starts a note about it; a Python file goes to the reader.
+            print("CHECK routing: picture opensInReader=\(AppActions.opensInReader(picture)) python opensInReader=\(AppActions.opensInReader(script))")
+            actions.openFile(picture)
+        }
+        step(1.2) {
+            let newest = store.notes(filter: .all, sort: .created).first
+            print("CHECK open picture: note \"\(newest?.title ?? "<none>")\" references=\(newest?.references.map(\.title) ?? []) keyboard is in \(responder(panel))")
+            shot("f4-picture-note")
+            // 7. Encryption.
+            let start = Date()
+            let made = store.createVault(password: "check password")
+            let seconds = Date().timeIntervalSince(start)
+            let count = store.encrypt([main])
+            store.flush()
+            let saved = (try? String(contentsOf: store.fileURL, encoding: .utf8)) ?? ""
+            print("CHECK encrypt: vault=\(made) in \(String(format: "%.2f", seconds))s encrypted=\(count) fileLeaksText=\(saved.contains("quick capture") || saved.contains("example.com/first-page")) stillReadableHere=\(store.note(main)?.title ?? "")")
+            state.selection = [main]
+        }
+        step(0.8) {
+            shot("f5-encrypted-open")
+            store.lock()
+        }
+        step(0.8) {
+            print("CHECK locked: title=\"\(store.note(main)?.title ?? "")\" text=\"\(store.note(main)?.text ?? "")\" wrongPassword=\(store.unlock(password: "nope"))")
+            shot("f6-locked")
+            let start = Date()
+            let ok = store.unlock(password: "check password")
+            print("CHECK unlock: ok=\(ok) in \(String(format: "%.2f", Date().timeIntervalSince(start)))s references=\(store.note(main)?.references.count ?? 0) comment=\"\(store.note(main)?.references.first?.comment ?? "")\"")
+            // 8. Wider columns.
+            state.sidebarWidth = 260
+            state.listWidth = 240
+            state.referencesHeight = 150
+        }
+        step(0.8) {
+            shot("f7-resized")
+            // 9. A drag arriving at the menu bar icon opens the panel; dropping there starts a note.
+            state.pinned = false
+            panelController.close()
+            state.pinned = true
+            let drag = FakeDrag(pasteboard(link: ("https://example.com/dropped-on-icon", "Dropped on the Icon")))
+            let entered = panelController.statusDropTarget.draggingEntered(drag)
+            let visible = panelController.isVisible
+            let dropped = panelController.statusDropTarget.performDragOperation(drag)
+            print("CHECK icon drop: accepts=\(entered == .copy) panelOpened=\(visible) dropped=\(dropped)")
+        }
+        step(1.0) {
+            let newest = store.notes(filter: .all, sort: .created).first
+            print("CHECK icon drop note: \"\(newest?.title ?? "<none>")\" panelIsKey=\(panel.isKeyWindow)")
+            state.selection = Set(store.notes(filter: .all).prefix(3).map(\.id))
+        }
+        step(0.8) {
+            shot("f8-several-selected")
+            (state.sidebarWidth, state.listWidth, state.referencesHeight) = sizes
+            NSApp.terminate(nil)
+        }
+
+        var when = DispatchTime.now()
+        for s in steps {
+            when = when + s.delay
+            DispatchQueue.main.asyncAfter(deadline: when) { s.run() }
+        }
+    }
+}

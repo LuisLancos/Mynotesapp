@@ -1,0 +1,62 @@
+# MyNotes
+
+A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut in any app), type, done.
+
+## What it does
+
+- **Quick capture** — click the menu bar icon, or press `⌃⌥N` anywhere, and start typing. The first line is the title.
+- **Topics, groups and colours** — a note can be in several topics and several groups at once, and can carry a colour label. The tag button above a note ticks them and makes new topics. List notes by date edited, date created or title, and group the list by date created, topic or group.
+- **References with comments** — paste a link, file or picture with `⌘V`, or drop one anywhere on a note. Each becomes a reference with its own comment box, and a note can hold as many as you like. Pictures, videos and PDFs show a thumbnail. `⌃⌥B` starts a note about the page open in your browser.
+- **Pointers to files and folders** — a reference to a file keeps working after the file is renamed or moved on the same disk.
+- **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code and quotes, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
+- **Encrypted notes** — the padlock encrypts a note with your notes password (AES-256-GCM, key derived with PBKDF2). Encrypted notes lock again when the Mac sleeps or the screen locks, and ten minutes after the panel closes. The password is not stored and cannot be recovered.
+- **Disappearing notes** — a note can vanish after an hour, a day, a week, a month, three months, a year, or on a date you pick.
+- **Several at once** — `⌘`-click or `⇧`-click notes to delete, file, colour, star, export or set them to disappear together.
+- **Export** — everything, or just the selected notes, as Markdown files in folders, one Markdown file, or a JSON backup. A single note can also be saved as a file with any name, such as `notes.md` or `.env`.
+- **Import from Mini Note** — brings in notes from Mini Note / Mini Note Pro with their dates and stars.
+- **File reader** — Markdown files open with a rendered preview; code files open with line numbers and syntax colours. Both can be edited and saved. Opening a picture, video or other file starts a note about it instead.
+
+## Shortcuts
+
+| Keys | What happens |
+|------|--------------|
+| `⌃⌥N` | New note, from any app |
+| `⌃⌥B` | New note about the page open in your browser |
+| `⌃⌥M` | Show or hide the panel |
+| `⌘N` | New note (panel open) |
+| `⌘V` | Paste a link, file or picture as a reference (`⌥⇧⌘V` pastes it as plain text) |
+| `⇧⌘S` | Save the open note as a file |
+| `⌘F` | Search notes; in a reader window, find in the file |
+| `⌘O` | Open a file |
+| `Esc` | Close the panel |
+
+Right-click the menu bar icon for export, import and settings. Drag the lines between the columns to resize them.
+
+## Build and run
+
+Needs Xcode (Swift 5.9 or later) on macOS 14 or later.
+
+```bash
+Scripts/build-app.sh --install
+```
+
+That builds `build/MyNotes.app`, copies it to `/Applications` and starts it. Without `--install` it only builds.
+
+Run the tests with:
+
+```bash
+swift test
+```
+
+## Where your notes are kept
+
+`~/Library/Application Support/MyNotes/notes.json` — one readable JSON file. Encrypted notes are stored in it as ciphertext; everything else is plain text.
+`notes.backup.json` beside it is a copy of the last file that loaded without problems.
+Pictures pasted from the clipboard are saved in the `Attachments` folder beside it.
+
+Deleted notes wait in the Trash for 30 days. A disappearing note goes to the Trash when its time comes; this can be changed to "delete immediately" from the gear menu.
+
+## Layout of the code
+
+- `Sources/MyNotesCore` — notes, storage, encryption, expiry, export, the Mini Note importer, the Markdown renderer and the syntax highlighter. No interface code; covered by the tests.
+- `Sources/MyNotes` — the menu bar panel (`Views/`), the file reader (`Reader/`) and the app wiring.

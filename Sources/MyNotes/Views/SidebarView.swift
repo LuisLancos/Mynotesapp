@@ -1,0 +1,341 @@
+import MyNotesCore
+import SwiftUI
+
+private enum NamePrompt: Identifiable {
+    case newTopic(groupID: UUID?)
+    case newGroup
+    case renameTopic(Topic)
+    case renameGroup(TopicGroup)
+
+    var id: String {
+        switch self {
+        case .newTopic(let g): return "new-topic-\(g?.uuidString ?? "none")"
+        case .newGroup: return "new-group"
+        case .renameTopic(let t): return "rename-topic-\(t.id)"
+        case .renameGroup(let g): return "rename-group-\(g.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .newTopic: return "New Topic"
+        case .newGroup: return "New Group"
+        case .renameTopic: return "Rename Topic"
+        case .renameGroup: return "Rename Group"
+        }
+    }
+
+    var initialText: String {
+        switch self {
+        case .renameTopic(let t): return t.name
+        case .renameGroup(let g): return g.name
+        default: return ""
+        }
+    }
+}
+
+/// Topics, groups and the built-in lists.
+struct SidebarView: View {
+    @EnvironmentObject var store: NotesStore
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var actions: AppActions
+    @State private var collapsed: Set<UUID> = []
+    @State private var prompt: NamePrompt?
+
+    private var filterBinding: Binding<NoteFilter?> {
+        Binding(
+            get: { state.filter },
+            set: { new in
+                guard let new, new != state.filter else { return }
+                state.filter = new
+                state.selection = []
+            }
+        )
+    }
+
+    var body: some View {
+        let counts = store.counts()
+        let groups = store.sortedGroups
+        let loose = store.topics(inGroup: nil)
+
+        VStack(spacing: 0) {
+            List(selection: filterBinding) {
+                Section("Notes") {
+                    row("All Notes", "tray.full", counts.all).tag(NoteFilter.all)
+                    row("Starred", "star", counts.starred).tag(NoteFilter.starred)
+                    row("Disappearing", "hourglass", counts.expiring).tag(NoteFilter.expiring)
+                    row("No Topic", "tray", counts.unfiled).tag(NoteFilter.unfiled)
+                    if counts.encrypted > 0 {
+                        row("Encrypted", store.isUnlocked ? "lock.open" : "lock", counts.encrypted).tag(NoteFilter.encrypted)
+                    }
+                }
+                let usedColors = NoteColor.allCases.filter { (counts.byColor[$0] ?? 0) > 0 }
+                if !usedColors.isEmpty {
+                    Section("Colours") {
+                        ForEach(usedColors) { color in
+                            HStack {
+                                Label { Text(color.label) } icon: {
+                                    Image(systemName: "circle.fill").foregroundStyle(color.color)
+                                }
+                                Spacer()
+                                Text("\(counts.byColor[color] ?? 0)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .tag(NoteFilter.color(color))
+                        }
+                    }
+                }
+                Section("Topics") {
+                    ForEach(groups) { group in
+                        groupRow(group, count: counts.byGroup[group.id] ?? 0)
+                            .tag(NoteFilter.group(group.id))
+                        if !collapsed.contains(group.id) {
+                            ForEach(store.topics(inGroup: group.id)) { topic in
+                                topicRow(topic, count: counts.byTopic[topic.id] ?? 0, indented: true)
+                                    .tag(NoteFilter.topic(topic.id))
+                            }
+                        }
+                    }
+                    ForEach(loose) { topic in
+                        topicRow(topic, count: counts.byTopic[topic.id] ?? 0, indented: false)
+                            .tag(NoteFilter.topic(topic.id))
+                    }
+                    if groups.isEmpty && loose.isEmpty {
+                        Button {
+                            prompt = .newTopic(groupID: nil)
+                        } label: {
+                            Label("New Topic…", systemImage: "plus")
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                Section {
+                    row("Trash", "trash", counts.trash)
+                        .tag(NoteFilter.trash)
+                        .contextMenu {
+                            Button("Empty Trash…") { actions.emptyTrash() }
+                        }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+
+            Divider()
+            footer
+        }
+        .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
+    }
+
+    private func row(_ title: String, _ symbol: String, _ count: Int) -> some View {
+        HStack {
+            Label(title, systemImage: symbol)
+            Spacer()
+            if count > 0 {
+                Text("\(count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+    }
+
+    private func groupRow(_ group: TopicGroup, count: Int) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                if collapsed.contains(group.id) { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
+            } label: {
+                Image(systemName: collapsed.contains(group.id) ? "chevron.right" : "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+            }
+            .buttonStyle(.plain)
+            Label(group.name, systemImage: "tray.2")
+                .fontWeight(.medium)
+            Spacer()
+            if count > 0 {
+                Text("\(count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .contextMenu {
+            Button("New Topic in “\(group.name)”…") { prompt = .newTopic(groupID: group.id) }
+            Button("Rename…") { prompt = .renameGroup(group) }
+            Divider()
+            Button("Delete Group…", role: .destructive) { actions.deleteGroup(group) }
+        }
+    }
+
+    private func topicRow(_ topic: Topic, count: Int, indented: Bool) -> some View {
+        HStack {
+            Label { Text(topic.name) } icon: {
+                Image(systemName: topic.color == nil ? "tag" : "tag.fill")
+                    .foregroundStyle(topic.color?.color ?? Color.accentColor)
+            }
+            Spacer()
+            if count > 0 {
+                Text("\(count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(.leading, indented ? 16 : 0)
+        .contextMenu {
+            Button("Rename…") { prompt = .renameTopic(topic) }
+            Menu("Colour") {
+                ForEach(NoteColor.allCases) { color in
+                    Button {
+                        store.setTopicColor(topic.id, color)
+                    } label: {
+                        Label { Text(color.label) } icon: { Image(nsImage: color.dot) }
+                    }
+                }
+                Divider()
+                Button("No Colour") { store.setTopicColor(topic.id, nil) }
+            }
+            Menu("Move to Group") {
+                Button("No Group") { store.moveTopic(topic.id, toGroup: nil) }
+                Divider()
+                ForEach(store.sortedGroups) { group in
+                    Button(group.name) { store.moveTopic(topic.id, toGroup: group.id) }
+                }
+            }
+            Divider()
+            Button("Delete Topic…", role: .destructive) { actions.deleteTopic(topic) }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            Menu {
+                Button("New Topic…") {
+                    if case .group(let id) = state.filter { prompt = .newTopic(groupID: id) } else { prompt = .newTopic(groupID: nil) }
+                }
+                Button("New Group…") { prompt = .newGroup }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Add a topic or a group of topics")
+            .popover(item: $prompt, arrowEdge: .top) { prompt in
+                NamePromptView(title: prompt.title, initial: prompt.initialText) { name in
+                    apply(prompt, name)
+                }
+            }
+
+            Button {
+                actions.openFileInReader()
+            } label: {
+                Image(systemName: "doc.text.magnifyingglass")
+            }
+            .buttonStyle(.borderless)
+            .help("Open a file: Markdown, code and text open in the reader (⌘O)")
+
+            Spacer()
+
+            Menu {
+                Button("Open File…") { actions.openFileInReader() }
+                Divider()
+                Menu("Encrypted Notes") {
+                    if store.isUnlocked {
+                        Button("Lock Now") { store.lock() }
+                    } else if store.hasVault {
+                        Button("Unlock…") { actions.unlockWithPrompt() }
+                    } else {
+                        Button("Set a Password…") { actions.ensureUnlocked() }
+                    }
+                    if store.hasVault {
+                        Button("Change Password…") { actions.changePassword() }
+                    }
+                }
+                Menu("Export All Notes") {
+                    ForEach(ExportFormat.allCases) { format in
+                        Button(format.label) { actions.exportAll(format) }
+                    }
+                }
+                Button("Import from Mini Note…") { actions.importFromMiniNote() }
+                Divider()
+                Menu("When a Note Disappears") {
+                    Picker("When a Note Disappears", selection: Binding(
+                        get: { store.library.settings.expiredAction },
+                        set: { store.setExpiredAction($0) }
+                    )) {
+                        Text("Move to Trash (kept 30 days)").tag(ExpiredAction.trash)
+                        Text("Delete Immediately").tag(ExpiredAction.delete)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                Toggle("Open at Login", isOn: Binding(
+                    get: { actions.launchesAtLogin },
+                    set: { actions.setLaunchAtLogin($0) }
+                ))
+                Button("Show Notes File in Finder") { actions.openDataFolder() }
+                Divider()
+                Button("Empty Trash…") { actions.emptyTrash() }
+                Button("Quit MyNotes") { actions.quit() }
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Export, import and settings")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+    }
+
+    private func apply(_ prompt: NamePrompt, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        switch prompt {
+        case .newTopic(let groupID):
+            let id = store.addTopic(name: name, groupID: groupID)
+            if let groupID { collapsed.remove(groupID) }
+            state.filter = .topic(id)
+            state.selection = []
+        case .newGroup:
+            store.addGroup(name: name)
+        case .renameTopic(let topic):
+            store.renameTopic(topic.id, to: name)
+        case .renameGroup(let group):
+            store.renameGroup(group.id, to: name)
+        }
+    }
+}
+
+/// A small popover that asks for a name.
+struct NamePromptView: View {
+    let title: String
+    let initial: String
+    let onCommit: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            TextField("Name", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 230)
+                .focused($focused)
+                .onSubmit(commit)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: commit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(14)
+        .onAppear {
+            text = initial
+            DispatchQueue.main.async { focused = true }
+        }
+    }
+
+    private func commit() {
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        onCommit(text)
+        dismiss()
+    }
+}

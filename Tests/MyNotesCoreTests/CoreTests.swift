@@ -1,0 +1,714 @@
+import XCTest
+@testable import MyNotesCore
+
+final class CoreTests: XCTestCase {
+    private var dir: URL!
+    private var clock = Date(timeIntervalSince1970: 1_800_000_000) // whole seconds, so dates survive a save
+
+    private var utc: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("MyNotesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func makeStore() -> NotesStore {
+        NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60, now: { [unowned self] in self.clock }, calendar: utc)
+    }
+
+    private func advance(days: Double) {
+        clock = clock.addingTimeInterval(days * 86_400)
+    }
+
+    // MARK: Notes and saving
+
+    func testTitleAndPreviewComeFromTheFirstLines() {
+        let note = Note(text: "\n  Shopping list  \n\nmilk\neggs")
+        XCTAssertEqual(note.title, "Shopping list")
+        XCTAssertEqual(note.preview, "milk")
+        XCTAssertEqual(note.bodyWithoutTitle, "milk\neggs")
+        XCTAssertEqual(Note(text: "  \n").title, "New Note")
+        XCTAssertTrue(Note(text: " \n ").isEmpty)
+    }
+
+    func testLibrarySurvivesSaveAndReload() {
+        let store = makeStore()
+        XCTAssertTrue(store.isNewLibrary)
+        let group = store.addGroup(name: "Work")
+        let topic = store.addTopic(name: "CortexOS", groupID: group)
+        let id = store.createNote(text: "Pitch notes\nsecond line", topicID: topic)
+        store.addReference(ReferenceFactory.web(from: "example.com/doc", now: clock)!, to: id)
+        store.updateReference(noteID: id, refID: store.note(id)!.references[0].id) { $0.comment = "Read section 3" }
+        store.setStarred([id], true)
+        store.setExpiry([id], clock.addingTimeInterval(3600))
+        store.flush()
+
+        let reloaded = makeStore()
+        XCTAssertFalse(reloaded.isNewLibrary)
+        XCTAssertNil(reloaded.lastError)
+        XCTAssertEqual(reloaded.library, store.library)
+        XCTAssertEqual(reloaded.note(id)?.references.first?.comment, "Read section 3")
+        XCTAssertEqual(reloaded.note(id)?.references.first?.location, "https://example.com/doc")
+    }
+
+    func testUnreadableFileIsSetAsideNotOverwritten() throws {
+        let file = dir.appendingPathComponent("notes.json")
+        try "this is not json".write(to: file, atomically: true, encoding: .utf8)
+        let store = makeStore()
+        XCTAssertNotNil(store.lastError)
+        XCTAssertTrue(store.library.notes.isEmpty)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("notes.unreadable-") }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(kept[0])), "this is not json")
+    }
+
+    func testEditingTouchesTheNoteButStarringDoesNot() {
+        let store = makeStore()
+        let id = store.createNote(text: "a")
+        let created = clock
+        advance(days: 1)
+        store.setStarred([id], true)
+        XCTAssertEqual(store.note(id)?.updatedAt, created)
+        store.setText(id, "ab")
+        XCTAssertEqual(store.note(id)?.updatedAt, clock)
+        XCTAssertEqual(store.note(id)?.createdAt, created)
+    }
+
+    func testEmptyNoteIsDiscardedButANoteWithContentIsKept() {
+        let store = makeStore()
+        let empty = store.createNote()
+        let full = store.createNote(text: "keep me")
+        XCTAssertTrue(store.discardIfEmpty(empty))
+        XCTAssertFalse(store.discardIfEmpty(full))
+        XCTAssertEqual(store.library.notes.map(\.id), [full])
+    }
+
+    // MARK: Disappearing notes and Trash
+
+    func testExpiredNoteMovesToTrashThenIsPurgedAfterRetention() {
+        let store = makeStore()
+        let vanishing = store.createNote(text: "temporary")
+        let keeper = store.createNote(text: "keeper")
+        store.setExpiry([vanishing], ExpiryPreset.month.date(from: clock, calendar: utc))
+
+        advance(days: 20)
+        XCTAssertEqual(store.sweep(), SweepResult())
+        XCTAssertEqual(store.notes(filter: .expiring).map(\.id), [vanishing])
+
+        advance(days: 12) // past one month
+        XCTAssertEqual(store.sweep(), SweepResult(expired: 1, purged: 0))
+        XCTAssertEqual(store.notes(filter: .all).map(\.id), [keeper])
+        XCTAssertEqual(store.notes(filter: .trash).map(\.id), [vanishing])
+        XCTAssertEqual(store.sweep(), SweepResult(), "a second sweep must not count it again")
+
+        advance(days: 29)
+        XCTAssertEqual(store.sweep(), SweepResult())
+        advance(days: 2)
+        XCTAssertEqual(store.sweep(), SweepResult(expired: 0, purged: 1))
+        XCTAssertEqual(store.library.notes.map(\.id), [keeper])
+    }
+
+    func testExpiredNoteIsDeletedOutrightWhenSetToDelete() {
+        let store = makeStore()
+        store.setExpiredAction(.delete)
+        let id = store.createNote(text: "secret")
+        store.setExpiry([id], clock.addingTimeInterval(60))
+        advance(days: 1)
+        XCTAssertEqual(store.sweep(), SweepResult(expired: 1, purged: 0))
+        XCTAssertTrue(store.library.notes.isEmpty)
+    }
+
+    func testRestoringAnExpiredNoteKeepsIt() {
+        let store = makeStore()
+        let id = store.createNote(text: "back again")
+        store.setExpiry([id], clock.addingTimeInterval(60))
+        advance(days: 1)
+        store.sweep()
+        store.restore([id])
+        XCTAssertNil(store.note(id)?.expiresAt)
+        XCTAssertEqual(store.sweep(), SweepResult())
+        XCTAssertEqual(store.notes(filter: .all).map(\.id), [id])
+    }
+
+    func testBulkTrashRestoreAndDeleteForever() {
+        let store = makeStore()
+        let ids = (1...5).map { store.createNote(text: "note \($0)") }
+        store.trash(Set(ids[0...2]))
+        XCTAssertEqual(store.counts().all, 2)
+        XCTAssertEqual(store.counts().trash, 3)
+        store.restore([ids[0]])
+        XCTAssertEqual(store.counts().all, 3)
+        store.deletePermanently(Set(ids[1...2]))
+        XCTAssertEqual(store.library.notes.count, 3)
+        store.trash([ids[3]])
+        store.emptyTrash()
+        XCTAssertEqual(Set(store.library.notes.map(\.id)), [ids[0], ids[4]])
+    }
+
+    // MARK: Organising
+
+    func testFiltersSearchAndCounts() {
+        let store = makeStore()
+        let work = store.addGroup(name: "Work")
+        let cortex = store.addTopic(name: "CortexOS", groupID: work)
+        let home = store.addTopic(name: "Home")
+        let a = store.createNote(text: "Roadmap für Q1", topicID: cortex)
+        let b = store.createNote(text: "Boiler service", topicID: home)
+        let c = store.createNote(text: "Loose thought")
+        store.setStarred([b], true)
+        store.addReference(Reference(kind: .web, title: "Pricing page", location: "https://example.com/pricing", comment: "compare tiers"), to: c)
+
+        XCTAssertEqual(store.notes(filter: .topic(cortex)).map(\.id), [a])
+        XCTAssertEqual(store.notes(filter: .group(work)).map(\.id), [a])
+        XCTAssertEqual(store.notes(filter: .unfiled).map(\.id), [c])
+        XCTAssertEqual(store.notes(filter: .starred).map(\.id), [b])
+        XCTAssertEqual(store.notes(filter: .all, search: "fur roadmap").map(\.id), [a], "search ignores case and accents")
+        XCTAssertEqual(store.notes(filter: .all, search: "tiers").map(\.id), [c], "search covers reference comments")
+        XCTAssertEqual(store.notes(filter: .all, search: "cortexos").map(\.id), [a], "search covers the topic name")
+
+        let counts = store.counts()
+        XCTAssertEqual(counts.all, 3)
+        XCTAssertEqual(counts.byTopic[cortex], 1)
+        XCTAssertEqual(counts.byGroup[work], 1)
+        XCTAssertEqual(counts.unfiled, 1)
+
+        store.deleteTopic(cortex)
+        XCTAssertNil(store.note(a)?.topicID, "deleting a topic keeps its notes")
+        store.deleteGroup(work)
+        XCTAssertTrue(store.library.groups.isEmpty)
+    }
+
+    func testSectionsByDateCreated() {
+        let store = makeStore()
+        let old = store.createNote(text: "old")
+        advance(days: 40)
+        let lastWeek = store.createNote(text: "last week")
+        advance(days: 4)
+        let yesterday = store.createNote(text: "yesterday")
+        advance(days: 1)
+        let today = store.createNote(text: "today")
+
+        let sections = store.sections(store.notes(filter: .all, sort: .created), grouping: .created)
+        XCTAssertEqual(sections.map(\.title).prefix(3), ["Today", "Yesterday", "Previous 7 Days"])
+        XCTAssertEqual(sections.count, 4)
+        XCTAssertEqual(sections.map { $0.notes.map(\.id) }, [[today], [yesterday], [lastWeek], [old]])
+    }
+
+    func testSectionsByTopicPutUnfiledLast() {
+        let store = makeStore()
+        let zebra = store.addTopic(name: "Zebra")
+        let apple = store.addTopic(name: "apple")
+        store.createNote(text: "1", topicID: zebra)
+        store.createNote(text: "2")
+        store.createNote(text: "3", topicID: apple)
+        let sections = store.sections(store.notes(filter: .all), grouping: .topic)
+        XCTAssertEqual(sections.map(\.title), ["apple", "Zebra", "No Topic"])
+    }
+
+    // MARK: References
+
+    func testWebAddressesAreNormalised() {
+        XCTAssertEqual(ReferenceFactory.webURL(from: " example.com/a?b=1 ")?.absoluteString, "https://example.com/a?b=1")
+        XCTAssertEqual(ReferenceFactory.webURL(from: "http://example.com")?.absoluteString, "http://example.com")
+        XCTAssertNil(ReferenceFactory.webURL(from: "just some words"))
+        XCTAssertNil(ReferenceFactory.webURL(from: "nodots"))
+        XCTAssertNil(ReferenceFactory.webURL(from: "file:///etc/hosts"))
+        XCTAssertEqual(ReferenceFactory.web(from: "example.com")?.title, "example.com")
+    }
+
+    func testFilePointerFollowsARename() throws {
+        let file = dir.appendingPathComponent("report.txt")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+        let folder = dir.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let fileRef = ReferenceFactory.file(at: file)
+        XCTAssertEqual(fileRef.kind, .file)
+        XCTAssertEqual(fileRef.title, "report.txt")
+        XCTAssertEqual(ReferenceFactory.file(at: folder).kind, .folder)
+
+        let moved = dir.appendingPathComponent("report-final.txt")
+        try FileManager.default.moveItem(at: file, to: moved)
+        let resolved = ReferenceFactory.resolve(fileRef)
+        XCTAssertTrue(resolved.exists)
+        XCTAssertEqual(resolved.url?.resolvingSymlinksInPath().lastPathComponent, "report-final.txt")
+
+        try FileManager.default.removeItem(at: moved)
+        XCTAssertFalse(ReferenceFactory.resolve(fileRef).exists)
+    }
+
+    // MARK: Export
+
+    func testMarkdownExportIncludesDetailsAndReferences() {
+        let store = makeStore()
+        let work = store.addGroup(name: "Work")
+        let topic = store.addTopic(name: "Pitch", groupID: work)
+        let id = store.createNote(text: "India \"pitch\"\n\nKey points", topicID: topic)
+        store.addReference(Reference(kind: .web, title: "Deck", location: "https://example.com/deck", comment: "slide 4\nslide 9"), to: id)
+        store.addReference(Reference(kind: .folder, title: "Assets", location: "/Users/me/Assets"), to: id)
+
+        let md = Exporter(library: store.library).markdown(for: store.note(id)!)
+        XCTAssertTrue(md.hasPrefix("---\ntitle: \"India \\\"pitch\\\"\"\n"))
+        XCTAssertTrue(md.contains("topic: \"Pitch\"\ngroup: \"Work\"\n"))
+        XCTAssertTrue(md.contains("\nIndia \"pitch\"\n\nKey points\n"))
+        XCTAssertTrue(md.contains("- [Deck](https://example.com/deck)\n  > slide 4\n  > slide 9\n"))
+        XCTAssertTrue(md.contains("- 📁 **Assets** — `/Users/me/Assets`"))
+    }
+
+    func testFolderExportUsesGroupAndTopicFoldersAndUniqueNames() throws {
+        let store = makeStore()
+        let work = store.addGroup(name: "Work")
+        let topic = store.addTopic(name: "A/B tests", groupID: work)
+        store.createNote(text: "Same title", topicID: topic)
+        store.createNote(text: "same title", topicID: topic)
+        store.createNote(text: "Loose: note?")
+
+        let out = dir.appendingPathComponent("export")
+        let files = try Exporter(library: store.library).writeMarkdownFolder(store.library.notes, to: out)
+        let relative = files.map { $0.path.replacingOccurrences(of: out.path + "/", with: "") }
+        XCTAssertEqual(relative, ["Work/A-B tests/Same title.md", "Work/A-B tests/same title 2.md", "Loose- note-.md"])
+        for file in files { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
+    }
+
+    func testJSONExportRoundTripsAndKeepsOnlyUsedTopics() throws {
+        let store = makeStore()
+        let used = store.addTopic(name: "Used")
+        store.addTopic(name: "Unused")
+        let id = store.createNote(text: "exported", topicID: used)
+        store.createNote(text: "not exported")
+        let data = try Exporter(library: store.library).json([store.note(id)!])
+        let decoded = try LibraryCoding.decode(data)
+        XCTAssertEqual(decoded.notes.map(\.id), [id])
+        XCTAssertEqual(decoded.topics.map(\.name), ["Used"])
+    }
+
+    func testCombinedMarkdownListsEveryNote() {
+        let store = makeStore()
+        store.createNote(text: "First\nbody one")
+        store.createNote(text: "Second")
+        let md = Exporter(library: store.library).combinedMarkdown(store.library.notes, exportedAt: clock)
+        XCTAssertTrue(md.contains("2 notes"))
+        XCTAssertTrue(md.contains("## First\n"))
+        XCTAssertTrue(md.contains("\nbody one\n"))
+        XCTAssertTrue(md.contains("## Second\n"))
+    }
+
+    // MARK: Mini Note import
+
+    func testMiniNoteHTMLBecomesPlainText() {
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p>Title</p><p></p><p>line two</p>"), "Title\n\nline two")
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p>a &amp; b &lt;c&gt; 100&#37;</p>"), "a & b <c> 100%")
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p>trailing</p><p></p><p></p>"), "trailing")
+    }
+
+    func testMiniNoteLinksKeepTheirAddress() {
+        XCTAssertEqual(
+            MiniNoteHTML.plainText(from: "<p>see <a href=\"https://example.com/x\">https://example.com/x</a> now</p>"),
+            "see https://example.com/x now")
+        XCTAssertEqual(
+            MiniNoteHTML.plainText(from: "<p><a href=\"http://www.example.com/\">www.example.com</a></p>"),
+            "www.example.com")
+        XCTAssertEqual(
+            MiniNoteHTML.plainText(from: "<p><a href=\"mailto:jo@example.com\">jo@example.com</a></p>"),
+            "jo@example.com")
+        XCTAssertEqual(
+            MiniNoteHTML.plainText(from: "<p><a href=\"https://example.com/a?x=1&amp;y=2\">the doc</a></p>"),
+            "the doc (https://example.com/a?x=1&y=2)")
+    }
+
+    func testMiniNoteBoldAndItalicBecomeMarkers() {
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p>a <b>bold </b>word and <i>slanted</i></p>"), "a **bold** word and *slanted*")
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p><b></b>plain</p>"), "plain", "empty bold leaves no markers")
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p><b>one</p><p>two</b></p>"), "**one**\n**two**", "bold across lines is closed on each line")
+        XCTAssertEqual(MiniNoteHTML.plainText(from: "<p><u>under</u></p>"), "under")
+    }
+
+    func testImportSkipsNotesAlreadyImported() {
+        let store = makeStore()
+        let created = Date(timeIntervalSinceReferenceDate: 500_000_000)
+        let batch = [
+            ImportedNote(key: "k1", text: "one", created: created, modified: created.addingTimeInterval(10), starred: true),
+            ImportedNote(key: "k2", text: "  ", created: created, modified: created, starred: false),
+        ]
+        var result = store.importNotes(batch, source: "mininote")
+        XCTAssertEqual(result.added, 1)
+        XCTAssertEqual(result.skipped, 1, "blank notes are not imported")
+        let note = store.library.notes[0]
+        XCTAssertEqual(note.createdAt, created)
+        XCTAssertEqual(note.updatedAt, created.addingTimeInterval(10))
+        XCTAssertTrue(note.starred)
+
+        result = store.importNotes(batch + [ImportedNote(key: "k3", text: "three", created: created, modified: created, starred: false)], source: "mininote")
+        XCTAssertEqual(result.added, 1)
+        XCTAssertEqual(store.library.notes.count, 2)
+    }
+}
+
+final class RenderingTests: XCTestCase {
+    private func html(_ md: String) -> String { MarkdownRenderer.html(from: md) }
+
+    func testHeadingsParagraphsAndEmphasis() {
+        XCTAssertEqual(html("# Title\n\nSome **bold** and *italic* and `code <b>`."),
+                       "<h1 id=\"title\">Title</h1>\n<p>Some <strong>bold</strong> and <em>italic</em> and <code>code &lt;b&gt;</code>.</p>\n")
+        XCTAssertEqual(html("Title\n=====\n\nSub\n---"), "<h1 id=\"title\">Title</h1>\n<h2 id=\"sub\">Sub</h2>\n")
+        XCTAssertEqual(html("snake_case_name stays, 2 * 3 * 4 stays"), "<p>snake_case_name stays, 2 * 3 * 4 stays</p>\n")
+        XCTAssertEqual(html("a < b & c"), "<p>a &lt; b &amp; c</p>\n")
+        XCTAssertEqual(html("#hashtag"), "<p>#hashtag</p>\n")
+    }
+
+    func testLinksImagesAndAutolinks() {
+        XCTAssertEqual(html("[site](https://example.com/a_b_c \"T\") and ![pic](img.png)"),
+                       "<p><a href=\"https://example.com/a_b_c\" title=\"T\">site</a> and <img src=\"img.png\" alt=\"pic\"></p>\n")
+        XCTAssertEqual(html("see https://example.com/x?a=1&b=2."),
+                       "<p>see <a href=\"https://example.com/x?a=1&amp;b=2\">https://example.com/x?a=1&amp;b=2</a>.</p>\n")
+        XCTAssertEqual(html("[ref][r]\n\n[r]: https://example.com"), "<p><a href=\"https://example.com\">ref</a></p>\n")
+        XCTAssertEqual(html("[x](javascript:alert(1))"), "<p><a href=\"#\">x</a></p>\n")
+    }
+
+    func testFencedCodeIsEscapedAndNotInterpreted() {
+        XCTAssertEqual(html("```swift\nlet a = \"<b>\" // **not bold**\n```\nafter"),
+                       "<pre><code class=\"language-swift\">let a = &quot;&lt;b&gt;&quot; // **not bold**</code></pre>\n<p>after</p>\n")
+    }
+
+    func testListsNestedAndTasks() {
+        XCTAssertEqual(html("- one\n- two\n  - inner\n- three"),
+                       "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>inner</li>\n</ul></li>\n<li>three</li>\n</ul>\n")
+        XCTAssertEqual(html("3. a\n4. b"), "<ol start=\"3\">\n<li>a</li>\n<li>b</li>\n</ol>\n")
+        XCTAssertEqual(html("- [x] done\n- [ ] todo"),
+                       "<ul>\n<li class=\"task\"><input type=\"checkbox\" disabled checked> done</li>\n<li class=\"task\"><input type=\"checkbox\" disabled> todo</li>\n</ul>\n")
+    }
+
+    func testTableQuoteRuleAndFrontMatter() {
+        XCTAssertEqual(html("| A | B |\n|---|--:|\n| 1 | 2 |"),
+                       "<table>\n<thead><tr><th>A</th><th style=\"text-align:right\">B</th></tr></thead>\n<tbody>\n<tr><td>1</td><td style=\"text-align:right\">2</td></tr>\n</tbody></table>\n")
+        XCTAssertEqual(html("> quoted\n> more\n\n---"), "<blockquote>\n<p>quoted\nmore</p>\n</blockquote>\n<hr>\n")
+        XCTAssertEqual(html("---\ntitle: x\n---\nbody"), "<pre class=\"frontmatter\">title: x</pre>\n<p>body</p>\n")
+    }
+
+    private func kinds(_ code: String, _ file: String) -> [String] {
+        let ns = code as NSString
+        return SyntaxHighlighter.tokens(in: code, language: Languages.language(forFileNamed: file)!)
+            .map { "\($0.kind.rawValue):\(ns.substring(with: $0.range))" }
+    }
+
+    func testSwiftTokens() {
+        XCTAssertEqual(kinds("let x = 42 // note \"q\"\nlet s: String = \"a // b\"", "a.swift"),
+                       ["keyword:let", "number:42", "comment:// note \"q\"", "keyword:let", "type:String", "string:\"a // b\""])
+        XCTAssertEqual(kinds("/* multi\nline */ func f() {}", "a.swift"), ["comment:/* multi\nline */", "keyword:func"])
+    }
+
+    func testPythonAndShellTokens() {
+        XCTAssertEqual(kinds("def f():\n    '''doc\n    string'''\n    return None  # it's fine", "a.py"),
+                       ["keyword:def", "string:'''doc\n    string'''", "keyword:return", "keyword:None", "comment:# it's fine"])
+        XCTAssertEqual(kinds("echo \"$HOME\" $USER # hi", "run.sh"), ["keyword:echo", "string:\"$HOME\"", "type:$USER", "comment:# hi"])
+    }
+
+    func testJSONAndMarkdownTokens() {
+        XCTAssertEqual(kinds("{\"a\": \"b\", \"n\": 1.5, \"t\": true}", "x.json"),
+                       ["keyword:\"a\"", "string:\"b\"", "keyword:\"n\"", "number:1.5", "keyword:\"t\"", "type:true"])
+        XCTAssertEqual(kinds("# Head\ntext `code` here", "README.md"), ["heading:# Head", "string:`code`"])
+    }
+
+    func testLanguageLookup() {
+        XCTAssertEqual(Languages.language(forFileNamed: "Dockerfile")?.name, "Dockerfile")
+        XCTAssertEqual(Languages.language(forFileNamed: "App.TSX")?.name, "JavaScript")
+        XCTAssertNil(Languages.language(forFileNamed: "notes.txt"))
+        XCTAssertTrue(Languages.isMarkdown(fileNamed: "README.MD"))
+    }
+
+    func testUnicodeRangesStayAligned() {
+        let code = "let s = \"héllo 👋\" // done"
+        let ns = code as NSString
+        let tokens = SyntaxHighlighter.tokens(in: code, language: Languages.language(forFileNamed: "a.swift")!)
+        XCTAssertEqual(tokens.map { ns.substring(with: $0.range) }, ["let", "\"héllo 👋\"", "// done"])
+    }
+}
+
+final class MiniNoteDatabaseTests: XCTestCase {
+    /// Runs against a real Mini Note database when MININOTE_DB points at one; skipped otherwise.
+    func testReadsARealDatabase() throws {
+        guard let path = ProcessInfo.processInfo.environment["MININOTE_DB"] else {
+            throw XCTSkip("Set MININOTE_DB to a Notes.sqlite file to run this test")
+        }
+        let notes = try MiniNoteImporter.readNotes(from: URL(fileURLWithPath: path))
+        XCTAssertFalse(notes.isEmpty)
+        XCTAssertEqual(Set(notes.map(\.key)).count, notes.count, "keys are unique")
+        let leftovers = notes.filter { $0.text.range(of: #"</?(p|a|b|i|u)\b[^>]*>"#, options: .regularExpression) != nil }
+        let withMarkers = notes.filter { $0.text.contains("**") }.count
+        let earliest = notes.map(\.created).min()!, latest = notes.map(\.created).max()!
+        print("MININOTE: \(notes.count) notes, \(notes.filter(\.starred).count) starred, \(notes.filter { $0.text.isEmpty }.count) empty, \(leftovers.count) with leftover tags, \(withMarkers) with bold markers, created \(earliest) … \(latest)")
+        // A few leftovers are expected: notes where HTML was typed as text keep those tags literally.
+        XCTAssertLessThan(leftovers.count, max(notes.count / 50, 5))
+    }
+
+    func testMissingDatabaseIsReported() {
+        XCTAssertThrowsError(try MiniNoteImporter.readNotes(from: URL(fileURLWithPath: "/nonexistent/Notes.sqlite")))
+    }
+}
+
+final class ExpiryTextTests: XCTestCase {
+    func testTimeLeftLabels() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func left(_ seconds: TimeInterval) -> String { ExpiryText.remaining(until: now.addingTimeInterval(seconds), now: now) }
+        XCTAssertEqual(left(-5), "now")
+        XCTAssertEqual(left(30), "under a minute")
+        XCTAssertEqual(left(90), "2 min")
+        XCTAssertEqual(left(3600), "1 hour")
+        XCTAssertEqual(left(5 * 3600 + 60), "5 hours")
+        XCTAssertEqual(left(6 * 86_400 + 300), "6 days")
+        XCTAssertEqual(left(31 * 86_400), "31 days")
+        XCTAssertEqual(left(365 * 86_400), "12 months")
+    }
+}
+
+final class LabelAndVaultTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("MyNotesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private var file: URL { dir.appendingPathComponent("notes.json") }
+
+    private func makeStore() -> NotesStore {
+        let store = NotesStore(fileURL: file, saveDelay: 60)
+        store.passwordIterations = 1_000
+        return store
+    }
+
+    // MARK: Several topics and colours
+
+    func testANoteCanCarrySeveralTopics() {
+        let store = makeStore()
+        let work = store.addGroup(name: "Work")
+        let cortex = store.addTopic(name: "Cortex", groupID: work)
+        let pitch = store.addTopic(name: "Pitch", groupID: work)
+        let home = store.addTopic(name: "Home")
+        let id = store.createNote(text: "Shared note", topicID: pitch)
+        store.assignTopic(cortex, to: [id])
+        store.assignTopic(home, to: [id])
+        store.assignTopic(home, to: [id])
+        XCTAssertEqual(store.note(id)?.topicIDs, [pitch, cortex, home])
+
+        for topic in [cortex, pitch, home] {
+            XCTAssertEqual(store.notes(filter: .topic(topic)).map(\.id), [id])
+        }
+        XCTAssertEqual(store.notes(filter: .group(work)).map(\.id), [id])
+        XCTAssertTrue(store.notes(filter: .unfiled).isEmpty)
+        XCTAssertEqual(store.notes(filter: .all, search: "cortex").map(\.id), [id])
+        XCTAssertEqual(store.notes(filter: .all, search: "home").map(\.id), [id])
+
+        let counts = store.counts()
+        XCTAssertEqual(counts.byTopic[cortex], 1)
+        XCTAssertEqual(counts.byTopic[home], 1)
+        XCTAssertEqual(counts.byGroup[work], 1, "two topics in one group count the note once")
+
+        let sections = store.sections(store.notes(filter: .all), grouping: .topic)
+        XCTAssertEqual(sections.map(\.title), ["Cortex"], "listed once, under the first topic by name")
+
+        let md = Exporter(library: store.library).markdown(for: store.note(id)!)
+        XCTAssertTrue(md.contains("topics: [\"Cortex\", \"Home\", \"Pitch\"]\n"), md)
+
+        store.unassignTopic(pitch, from: [id])
+        store.deleteTopic(cortex)
+        XCTAssertEqual(store.note(id)?.topicIDs, [home])
+        store.setTopic([id], nil)
+        XCTAssertEqual(store.notes(filter: .unfiled).map(\.id), [id])
+    }
+
+    func testANoteCanSitInSeveralGroupsAndOnlyThoseGroups() {
+        let store = makeStore()
+        let work = store.addGroup(name: "Work")
+        let personal = store.addGroup(name: "Personal")
+        let travel = store.addGroup(name: "Travel")
+        let trips = store.addTopic(name: "Trips", groupID: travel)
+
+        // A note made while looking at a group belongs to that group and to no other.
+        let inWork = store.createNote(text: "Quarterly plan", groupID: work)
+        XCTAssertEqual(store.notes(filter: .group(work)).map(\.id), [inWork])
+        XCTAssertTrue(store.notes(filter: .group(personal)).isEmpty)
+        XCTAssertTrue(store.notes(filter: .group(travel)).isEmpty)
+        XCTAssertTrue(store.notes(filter: .unfiled).isEmpty)
+
+        store.assignGroup(personal, to: [inWork])
+        store.assignTopic(trips, to: [inWork])
+        XCTAssertEqual(store.groupIDs(of: store.note(inWork)!), [work, personal, travel])
+        for group in [work, personal, travel] {
+            XCTAssertEqual(store.notes(filter: .group(group)).map(\.id), [inWork])
+            XCTAssertEqual(store.counts().byGroup[group], 1)
+        }
+        XCTAssertEqual(store.notes(filter: .all, search: "personal").map(\.id), [inWork])
+        let md = Exporter(library: store.library).markdown(for: store.note(inWork)!)
+        XCTAssertTrue(md.contains("groups: [\"Personal\", \"Travel\", \"Work\"]\n"), md)
+
+        store.unassignGroup(work, from: [inWork])
+        XCTAssertTrue(store.notes(filter: .group(work)).isEmpty)
+        store.deleteGroup(personal)
+        XCTAssertEqual(store.note(inWork)?.groupIDs, [])
+        XCTAssertEqual(store.groupIDs(of: store.note(inWork)!), [travel], "still in Travel through its topic")
+        store.flush()
+        XCTAssertEqual(makeStore().notes(filter: .group(travel)).map(\.id), [inWork])
+        store.clearTopicsAndGroups([inWork])
+        XCTAssertEqual(store.notes(filter: .unfiled).map(\.id), [inWork])
+    }
+
+    func testOlderLibrariesWithOneTopicStillLoad() throws {
+        let topic = UUID()
+        let note = UUID()
+        let json = """
+            {"version":1,"topics":[{"id":"\(topic)","name":"Old"}],
+             "notes":[{"id":"\(note)","text":"From before","createdAt":"2026-01-02T03:04:05Z","topicID":"\(topic)"}]}
+            """
+        let library = try LibraryCoding.decode(Data(json.utf8))
+        XCTAssertEqual(library.notes.first?.topicIDs, [topic])
+        XCTAssertNil(library.notes.first?.color)
+        let again = try LibraryCoding.decode(try LibraryCoding.encode(library))
+        XCTAssertEqual(again.notes.first?.topicIDs, [topic])
+    }
+
+    func testColoursFilterCountAndSurviveAReload() {
+        let store = makeStore()
+        let topic = store.addTopic(name: "Ideas")
+        let a = store.createNote(text: "Red one")
+        let b = store.createNote(text: "Blue one")
+        store.createNote(text: "Plain")
+        store.setColor([a], .red)
+        store.setColor([b], .blue)
+        store.setTopicColor(topic, .green)
+        store.flush()
+
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.note(a)?.color, .red)
+        XCTAssertEqual(reloaded.topic(topic)?.color, .green)
+        XCTAssertEqual(reloaded.notes(filter: .color(.blue)).map(\.id), [b])
+        XCTAssertEqual(reloaded.counts().byColor, [.red: 1, .blue: 1])
+        reloaded.setColor([a, b], nil)
+        XCTAssertTrue(reloaded.counts().byColor.isEmpty)
+        XCTAssertTrue(Exporter(library: store.library).markdown(for: store.note(a)!).contains("colour: red\n"))
+    }
+
+    // MARK: Encrypted notes
+
+    func testAnEncryptedNoteIsUnreadableOnDiskAndOpensWithThePassword() throws {
+        let store = makeStore()
+        let secret = store.createNote(text: "Bank details\nsort code 12-34-56")
+        store.addReference(Reference(kind: .web, title: "Portal", location: "https://bank.example/login", comment: "use the blue fob"), to: secret)
+        let plain = store.createNote(text: "Shopping list")
+        store.flush()
+        // The copy kept from a clean load must not keep the old readable text either.
+        let backup = dir.appendingPathComponent("notes.backup.json")
+        try FileManager.default.copyItem(at: file, to: backup)
+
+        XCTAssertEqual(store.encrypt([secret]), 0, "nothing can be encrypted before a password exists")
+        XCTAssertTrue(store.createVault(password: "correct horse"))
+        XCTAssertFalse(store.createVault(password: "another"), "a second password cannot replace the first")
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        XCTAssertEqual(store.note(secret)?.title, "Bank details", "still readable while unlocked")
+
+        for url in [file, backup] {
+            let saved = try String(contentsOf: url, encoding: .utf8)
+            for leak in ["Bank details", "12-34-56", "bank.example", "blue fob", "correct horse"] {
+                XCTAssertFalse(saved.contains(leak), "\(leak) leaked into \(url.lastPathComponent)")
+            }
+            XCTAssertTrue(saved.contains("Shopping list"))
+        }
+
+        let reloaded = makeStore()
+        XCTAssertFalse(reloaded.isUnlocked)
+        XCTAssertTrue(reloaded.hasVault)
+        XCTAssertEqual(reloaded.note(secret)?.title, "Encrypted note")
+        XCTAssertEqual(reloaded.note(secret)?.text, "")
+        XCTAssertEqual(reloaded.note(secret)?.references, [])
+        XCTAssertEqual(reloaded.notes(filter: .encrypted).map(\.id), [secret])
+        XCTAssertTrue(reloaded.notes(filter: .all, search: "bank").isEmpty, "locked notes are not searchable")
+        XCTAssertFalse(reloaded.discardIfEmpty(secret), "a locked note looks empty but must never be thrown away")
+        reloaded.setText(secret, "overwritten while locked")
+        XCTAssertEqual(reloaded.note(secret)?.text, "", "a locked note cannot be changed")
+
+        XCTAssertFalse(reloaded.unlock(password: "wrong"))
+        XCTAssertFalse(reloaded.isUnlocked)
+        XCTAssertTrue(reloaded.unlock(password: "correct horse"))
+        XCTAssertEqual(reloaded.note(secret)?.text, "Bank details\nsort code 12-34-56")
+        XCTAssertEqual(reloaded.note(secret)?.references.first?.comment, "use the blue fob")
+        XCTAssertEqual(reloaded.notes(filter: .all, search: "sort code").map(\.id), [secret])
+        XCTAssertEqual(reloaded.note(plain)?.text, "Shopping list")
+    }
+
+    func testEditsToAnOpenEncryptedNoteAreSavedEncrypted() throws {
+        let store = makeStore()
+        let id = store.createNote(text: "Draft")
+        store.createVault(password: "pw")
+        store.encrypt([id])
+        store.setText(id, "Draft\nnew secret line")
+        store.addReference(Reference(kind: .file, title: "Keys", location: "/tmp/keys.txt"), to: id)
+        store.flush()
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("new secret line"))
+
+        store.lock()
+        XCTAssertFalse(store.isUnlocked)
+        XCTAssertEqual(store.note(id)?.text, "")
+        XCTAssertTrue(store.note(id)?.isConcealed == true)
+        XCTAssertEqual(store.encrypt([id]), 0)
+
+        let reloaded = makeStore()
+        XCTAssertTrue(reloaded.unlock(password: "pw"))
+        XCTAssertEqual(reloaded.note(id)?.text, "Draft\nnew secret line")
+        XCTAssertEqual(reloaded.note(id)?.references.map(\.title), ["Keys"])
+    }
+
+    func testChangingThePasswordAndRemovingEncryption() throws {
+        let store = makeStore()
+        let id = store.createNote(text: "Secret plan")
+        store.createVault(password: "old")
+        store.encrypt([id])
+        XCTAssertFalse(store.changePassword(from: "nope", to: "new"))
+        XCTAssertTrue(store.changePassword(from: "old", to: "new"))
+
+        let reloaded = makeStore()
+        XCTAssertFalse(reloaded.unlock(password: "old"))
+        XCTAssertTrue(reloaded.unlock(password: "new"))
+        XCTAssertEqual(reloaded.note(id)?.text, "Secret plan")
+
+        XCTAssertEqual(reloaded.removeEncryption([id]), 1)
+        reloaded.flush()
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Secret plan"))
+        XCTAssertFalse(reloaded.note(id)?.isEncrypted == true)
+    }
+
+    func testAJSONBackupKeepsEncryptedNotesEncryptedAndOpenable() throws {
+        let store = makeStore()
+        let id = store.createNote(text: "Vault contents")
+        store.createVault(password: "pw")
+        store.encrypt([id])
+        let data = try Exporter(library: store.library).json([store.note(id)!])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Vault contents"))
+        let decoded = try LibraryCoding.decode(data)
+        let key = try XCTUnwrap(decoded.vault.flatMap { NoteVault.open($0, password: "pw") })
+        let sealed = try XCTUnwrap(decoded.notes.first?.sealed)
+        XCTAssertEqual(try NoteVault.unseal(sealed, key: key).text, "Vault contents")
+    }
+
+    // MARK: Pasted addresses
+
+    func testOnlyTextThatIsNothingButAddressesBecomesReferences() {
+        XCTAssertEqual(ReferenceFactory.webAddresses(inPasted: " https://example.com/a?b=1 \n")?.map(\.absoluteString), ["https://example.com/a?b=1"])
+        XCTAssertEqual(ReferenceFactory.webAddresses(inPasted: "https://a.example\n\nwww.b.example/page")?.map(\.absoluteString),
+                       ["https://a.example", "https://www.b.example/page"])
+        for text in ["see https://example.com", "notes.txt", "e.g.", "", "https://example.com\nand a remark", "ftp://example.com", "http://"] {
+            XCTAssertNil(ReferenceFactory.webAddresses(inPasted: text), text)
+        }
+    }
+}
