@@ -43,7 +43,7 @@ struct TopicPicker: View {
     @ObservedObject var store: NotesStore
     let actions: AppActions
     @State private var newName = ""
-    @State private var newGroupID: UUID?
+    @State private var makesGroup = false
 
     var body: some View {
         let notes = store.notes(withIDs: ids)
@@ -78,18 +78,16 @@ struct TopicPicker: View {
             }
             Divider()
             HStack(spacing: 6) {
-                TextField("New topic", text: $newName)
+                TextField(makesGroup ? "New group" : "New topic", text: $newName)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(create)
-                if !groups.isEmpty {
-                    Picker("", selection: $newGroupID) {
-                        Text("No group").tag(UUID?.none)
-                        ForEach(groups) { Text($0.name).tag(UUID?.some($0.id)) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 96)
-                    .help("The group the new topic goes in")
+                Picker("", selection: $makesGroup) {
+                    Text("Topic").tag(false)
+                    Text("Group").tag(true)
                 }
+                .labelsHidden()
+                .frame(width: 84)
+                .help("Make a new topic or a new group. Each stands on its own.")
                 Button("Add", action: create)
                     .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -127,7 +125,12 @@ struct TopicPicker: View {
     private func create() {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        store.assignTopic(actions.topicID(named: name, groupID: newGroupID), to: ids)
+        if makesGroup {
+            let existing = store.library.groups.first { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+            store.assignGroup(existing?.id ?? store.addGroup(name: name), to: ids)
+        } else {
+            store.assignTopic(actions.topicID(named: name), to: ids)
+        }
         newName = ""
     }
 }

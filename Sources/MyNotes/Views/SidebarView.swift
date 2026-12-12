@@ -84,7 +84,7 @@ struct SidebarView: View {
                         }
                     }
                 }
-                Section("Topics") {
+                Section("Groups and Topics") {
                     ForEach(groups) { group in
                         groupRow(group, count: counts.byGroup[group.id] ?? 0)
                             .tag(NoteFilter.group(group.id))
@@ -175,6 +175,10 @@ struct SidebarView: View {
         .padding(.leading, indented ? 16 : 0)
         .contextMenu {
             Button("Rename…") { prompt = .renameTopic(topic) }
+            Button("Turn into a Group") {
+                if state.filter == .topic(topic.id) { state.filter = .all }
+                if let group = store.convertTopicToGroup(topic.id) { state.filter = .group(group) }
+            }
             Menu("Colour") {
                 ForEach(NoteColor.allCases) { color in
                     Button {
@@ -201,17 +205,19 @@ struct SidebarView: View {
     private var footer: some View {
         HStack(spacing: 4) {
             Menu {
-                Button("New Topic…") {
-                    if case .group(let id) = state.filter { prompt = .newTopic(groupID: id) } else { prompt = .newTopic(groupID: nil) }
-                }
+                // Groups and topics are made on their own; a topic goes inside a group only when asked.
                 Button("New Group…") { prompt = .newGroup }
+                Button("New Topic…") { prompt = .newTopic(groupID: nil) }
+                if case .group(let id) = state.filter, let group = store.library.groups.first(where: { $0.id == id }) {
+                    Button("New Topic inside “\(group.name)”…") { prompt = .newTopic(groupID: id) }
+                }
             } label: {
                 Image(systemName: "plus")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Add a topic or a group of topics")
+            .help("Add a group or a topic")
             .popover(item: $prompt, arrowEdge: .top) { prompt in
                 NamePromptView(title: prompt.title, initial: prompt.initialText) { name in
                     apply(prompt, name)
@@ -291,7 +297,8 @@ struct SidebarView: View {
             state.filter = .topic(id)
             state.selection = []
         case .newGroup:
-            store.addGroup(name: name)
+            state.filter = .group(store.addGroup(name: name))
+            state.selection = []
         case .renameTopic(let topic):
             store.renameTopic(topic.id, to: name)
         case .renameGroup(let group):

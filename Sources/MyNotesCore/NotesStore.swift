@@ -387,6 +387,25 @@ public final class NotesStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Turns a topic into a group of its own, outside any other group. Its notes move into the new group.
+    @discardableResult
+    public func convertTopicToGroup(_ id: UUID) -> UUID? {
+        guard let topic = library.topics.first(where: { $0.id == id }) else { return nil }
+        var lib = library
+        // A group with the same name already exists: the notes join it rather than making a twin.
+        let group = lib.groups.first { $0.name.compare(topic.name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+            ?? TopicGroup(name: topic.name)
+        if !lib.groups.contains(where: { $0.id == group.id }) { lib.groups.append(group) }
+        lib.topics.removeAll { $0.id == id }
+        for i in lib.notes.indices where lib.notes[i].topicIDs.contains(id) {
+            lib.notes[i].topicIDs.removeAll { $0 == id }
+            if !lib.notes[i].groupIDs.contains(group.id) { lib.notes[i].groupIDs.append(group.id) }
+        }
+        library = lib
+        scheduleSave()
+        return group.id
+    }
+
     public func setTopicColor(_ id: UUID, _ color: NoteColor?) {
         guard let i = library.topics.firstIndex(where: { $0.id == id }), library.topics[i].color != color else { return }
         library.topics[i].color = color

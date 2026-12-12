@@ -565,6 +565,21 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertEqual(store.notes(filter: .unfiled).map(\.id), [inWork])
     }
 
+    func testATopicInsideAGroupCanBecomeItsOwnGroup() {
+        let store = makeStore()
+        let personal = store.addGroup(name: "Personal")
+        let business = store.addTopic(name: "Business", groupID: personal)
+        let note = store.createNote(text: "Invoice ideas", topicID: business)
+        XCTAssertEqual(store.notes(filter: .group(personal)).map(\.id), [note], "before: it shows under Personal too")
+
+        let group = store.convertTopicToGroup(business)
+        XCTAssertEqual(store.sortedGroups.map(\.name), ["Business", "Personal"])
+        XCTAssertTrue(store.library.topics.isEmpty)
+        XCTAssertEqual(store.notes(filter: .group(group!)).map(\.id), [note])
+        XCTAssertTrue(store.notes(filter: .group(personal)).isEmpty, "after: the two groups are independent")
+        XCTAssertNil(store.convertTopicToGroup(business))
+    }
+
     func testOlderLibrariesWithOneTopicStillLoad() throws {
         let topic = UUID()
         let note = UUID()
