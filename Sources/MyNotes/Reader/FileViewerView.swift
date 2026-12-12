@@ -2,12 +2,14 @@ import AppKit
 import MyNotesCore
 import SwiftUI
 
-/// A reader window's content: a Markdown preview, a source view, or both side by side.
+/// A file shown in the panel: a Markdown preview, the text to edit, or both side by side.
 struct FileViewerView: View {
+    @EnvironmentObject var state: AppState
     @ObservedObject var document: FileDocument
     let actions: AppActions
     let openLink: (URL) -> Void
     let save: () -> Void
+    let close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,7 +30,7 @@ struct FileViewerView: View {
             Divider()
             statusBar
         }
-        .frame(minWidth: 520, minHeight: 320)
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
     @ViewBuilder private var content: some View {
@@ -69,6 +71,19 @@ struct FileViewerView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
+            Button {
+                state.sidebarVisible.toggle()
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .buttonStyle(.borderless)
+            .help(state.sidebarVisible ? "Hide the sidebar" : "Show the sidebar")
+            Button {
+                state.activeFile = nil
+            } label: {
+                Label("Notes", systemImage: "chevron.left")
+            }
+            .help("Back to your notes. The file stays open under External Files.")
             Image(nsImage: NSWorkspace.shared.icon(forFile: document.url.path))
                 .resizable()
                 .frame(width: 20, height: 20)
@@ -126,7 +141,7 @@ struct FileViewerView: View {
                 let reference = ReferenceFactory.file(at: document.url)
                 actions.newNote(text: document.url.lastPathComponent + "\n\n", references: [reference])
             } label: {
-                Label("Note About This", systemImage: "note.text.badge.plus")
+                Image(systemName: "note.text.badge.plus")
             }
             .help("Start a note that points to this file")
             Button {
@@ -135,6 +150,19 @@ struct FileViewerView: View {
                 Image(systemName: "folder")
             }
             .help("Show in Finder")
+            Button {
+                state.pinned.toggle()
+            } label: {
+                Image(systemName: state.pinned ? "pin.fill" : "pin")
+                    .foregroundStyle(state.pinned ? Color.accentColor : Color.primary)
+            }
+            .buttonStyle(.borderless)
+            .help(state.pinned ? "Pinned: stays open while you use other apps" : "Pin to keep this panel open while you use other apps")
+            Button(action: close) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .help("Close this file (⌘W)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

@@ -6,7 +6,7 @@ import WebKit
 /// into that folder and quits. Used to check the interface without clicking through it by hand.
 /// Optional MYNOTES_SNAPSHOT_FILES is a colon-separated list of files to open in the reader.
 enum Snapshotter {
-    static func runIfRequested(panelController: PanelController, documents: DocumentWindows, state: AppState, store: NotesStore, actions: AppActions) {
+    static func runIfRequested(panelController: PanelController, documents: OpenFiles, state: AppState, store: NotesStore, actions: AppActions) {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["MYNOTES_SNAPSHOT_DIR"], !dir.isEmpty else { return }
         let out = URL(fileURLWithPath: dir, isDirectory: true)
@@ -102,10 +102,9 @@ enum Snapshotter {
         for (index, file) in files.enumerated() {
             step(0.2) { documents.open(file) }
             step(2.0) {
-                guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return }
                 let base = "\(4 + index)-reader-\(file.lastPathComponent)"
-                capture(window.contentView, to: out.appendingPathComponent(base + ".png"))
-                if let web = findWebView(in: window.contentView) {
+                capture(panelController.panel.contentView, to: out.appendingPathComponent(base + ".png"))
+                if let web = findWebView(in: panelController.panel.contentView) {
                     web.takeSnapshot(with: nil) { image, _ in
                         guard let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return }
                         try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(base + "-preview.png"))
@@ -113,10 +112,9 @@ enum Snapshotter {
                 }
             }
             if Languages.isMarkdown(fileNamed: file.lastPathComponent) {
-                step(0.8) { documents.document(for: NSApp.windows.first { $0.representedURL == file })?.mode = .source }
+                step(0.8) { documents.document(at: OpenFiles.key(file))?.mode = .source }
                 step(1.0) {
-                    guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return }
-                    capture(window.contentView, to: out.appendingPathComponent("\(4 + index)-reader-\(file.lastPathComponent)-source.png"))
+                    capture(panelController.panel.contentView, to: out.appendingPathComponent("\(4 + index)-reader-\(file.lastPathComponent)-source.png"))
                 }
             }
         }

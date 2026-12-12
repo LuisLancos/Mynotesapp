@@ -67,7 +67,7 @@ enum FeatureCheck {
         return String(describing: Swift.type(of: responder))
     }
 
-    static func run(out: URL, panelController: PanelController, documents: DocumentWindows, state: AppState, store: NotesStore, actions: AppActions) {
+    static func run(out: URL, panelController: PanelController, documents: OpenFiles, state: AppState, store: NotesStore, actions: AppActions) {
         let panel = panelController.panel
         // Pane sizes are remembered between runs; put back whatever was there when the check ends.
         let sizes = (state.sidebarWidth, state.listWidth, state.referencesHeight)
@@ -263,38 +263,50 @@ enum FeatureCheck {
         try? "API_URL=http://localhost:3000\n".write(to: envFile, atomically: true, encoding: .utf8)
         try? #"{"debug":true}"#.write(to: jsonFile, atomically: true, encoding: .utf8)
         let remembered = state.recentFiles
-        func readerWindow(_ file: URL) -> NSWindow? {
-            NSApp.windows.first { $0.representedURL?.lastPathComponent == file.lastPathComponent && $0.isVisible }
+        func names(_ paths: some Sequence<String>) -> [String] { paths.map { ($0 as NSString).lastPathComponent }.sorted() }
+        func otherWindows() -> Int {
+            NSApp.windows.filter { $0.isVisible && $0 !== panel && $0.canBecomeMain }.count
         }
         step(0.8) {
             shot("f9-vip")
             print("CHECK opens here: .env.local=\(AppActions.opensInReader(envFile)) settings.json=\(AppActions.opensInReader(jsonFile)) picture=\(AppActions.opensInReader(picture))")
+            state.pinned = true
+            state.sidebarVisible = true
             actions.openFile(jsonFile)
             actions.openFile(envFile)
         }
         step(1.5) {
-            let window = readerWindow(envFile)
-            let document = documents.document(for: window)
-            print("CHECK reader: window=\(window != nil) editable=\(document?.isEditable ?? false) language=\(document?.languageName ?? "-") openFiles=\(state.openFiles.map { ($0 as NSString).lastPathComponent })")
+            let document = documents.active
+            let typing = (panel.firstResponder as? NSTextView).map { !($0 is NoteNSTextView) && $0.isEditable } ?? false
+            print("CHECK file in panel: showing=\(names([state.activeFile ?? "-"])) editable=\(document?.isEditable ?? false) language=\(document?.languageName ?? "-") open=\(names(state.openFiles)) panelVisible=\(panel.isVisible) separateWindows=\(otherWindows()) keyboardInFile=\(typing) dockIcon=\(NSApp.activationPolicy() == .regular)")
             document?.text += "NEW_KEY=added in MyNotes\n"
-            window?.makeKeyAndOrderFront(nil)
         }
         step(0.8) {
-            Snapshotter.capture(readerWindow(envFile)?.contentView, to: out.appendingPathComponent("f10-reader-edited.png"))
-            documents.saveFrontDocument()
+            shot("f10-file-in-panel")
+            print("CHECK unsaved mark: \(names(state.unsavedFiles))")
+            // ⌘S, as the keyboard sends it.
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)
+            let handled = key.map { NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false } ?? false
             let saved = (try? String(contentsOf: envFile, encoding: .utf8)) ?? ""
-            print("CHECK edit and save: fileNowHasNewLine=\(saved.contains("NEW_KEY=added in MyNotes")) stillDirty=\(documents.document(for: readerWindow(envFile))?.isDirty ?? true)")
-            state.pinned = true
-            state.sidebarVisible = true
-            panelController.show()
+            print("CHECK ⌘S: handled=\(handled) fileNowHasNewLine=\(saved.contains("NEW_KEY=added in MyNotes")) unsavedAfter=\(names(state.unsavedFiles))")
+            actions.openFile(jsonFile)
         }
-        step(1.0) {
-            shot("f11-external-files")
-            readerWindow(envFile)?.close()
+        step(0.8) {
+            print("CHECK switch file: showing=\(names([state.activeFile ?? "-"]))")
+            shot("f11-json-in-panel")
+            state.activeFile = nil   // what the Notes button does
+        }
+        step(0.8) {
+            print("CHECK back to notes: showing=\(state.activeFile ?? "notes") stillOpen=\(names(state.openFiles))")
+            shot("f12-notes-with-open-files")
+            actions.openFile(envFile)
         }
         step(0.6) {
-            print("CHECK after closing one: openFiles=\(state.openFiles.map { ($0 as NSString).lastPathComponent }) recentFirst=\(state.recentFiles.prefix(2).map { ($0 as NSString).lastPathComponent })")
-            readerWindow(jsonFile)?.close()
+            // ⌘W closes the file being shown, not the panel.
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)
+            let handled = key.map { NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false } ?? false
+            print("CHECK ⌘W: handled=\(handled) showing=\(state.activeFile ?? "notes") open=\(names(state.openFiles)) panelVisible=\(panel.isVisible) recentFirst=\(state.recentFiles.prefix(2).map { ($0 as NSString).lastPathComponent })")
+            documents.close(OpenFiles.key(jsonFile))
             // Leave the real list of recent files as it was.
             for path in state.recentFiles where !remembered.contains(path) { state.forgetFile(path) }
             state.selection = Set(store.notes(filter: .all).prefix(3).map(\.id))

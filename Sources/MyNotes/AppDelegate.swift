@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var state: AppState!
     private var actions: AppActions!
     private var panelController: PanelController!
-    private var documents: DocumentWindows!
+    private var documents: OpenFiles!
     private var sweepTimer: Timer?
     /// Files handed over by Finder before the app finished starting.
     private var pendingFiles: [URL] = []
@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         state = AppState()
         actions = AppActions(store: store, state: state)
         panelController = PanelController(store: store, state: state, actions: actions)
-        documents = DocumentWindows(actions: actions)
+        documents = OpenFiles(actions: actions)
         documents.panelController = panelController
         actions.panelController = panelController
         actions.documents = documents
@@ -132,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    // MARK: Menu bar (visible while a reader window is open; its shortcuts always work)
+    // MARK: Menu bar (not shown, since MyNotes lives in the menu bar's icon; its shortcuts still work)
 
     private func buildMainMenu() {
         let main = NSMenu()
@@ -195,10 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(saveDocument(_:)) {
-            return documents.document(for: NSApp.keyWindow)?.isDirty ?? false
+            return documents.active?.isDirty ?? false
         }
         if menuItem.action == #selector(saveNoteAsFile(_:)) {
-            return state.selection.count == 1 && NSApp.keyWindow === panelController.panel
+            return state.activeFile == nil && state.selection.count == 1 && NSApp.keyWindow === panelController.panel
         }
         return true
     }
@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func saveDocument(_ sender: Any?) {
-        documents.saveFrontDocument()
+        documents.saveActive()
     }
 
     @objc private func importMiniNote(_ sender: Any?) {
@@ -233,15 +233,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func closeFront(_ sender: Any?) {
         if NSApp.keyWindow === panelController.panel {
-            panelController.hide()
+            // ⌘W closes the file being shown; with notes showing, it puts the panel away.
+            if let path = state.activeFile {
+                documents.close(path)
+            } else {
+                panelController.hide()
+            }
         } else {
             NSApp.keyWindow?.performClose(sender)
         }
     }
 
-    /// ⌘F searches notes in the panel, and searches the text in a reader window.
+    /// ⌘F searches notes, or searches the text of the file being shown.
     @objc private func find(_ sender: Any?) {
-        if NSApp.keyWindow === panelController.panel {
+        if NSApp.keyWindow === panelController.panel, state.activeFile == nil {
             state.focusSearchToken += 1
         } else {
             let item = NSMenuItem()
@@ -252,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Icon
 
-    /// Drawn in code so the app needs no image files. Used for the Dock while a reader window is open.
+    /// Drawn in code so the app needs no image files. Used wherever macOS shows the app's icon.
     private static func makeIcon() -> NSImage {
         let size = NSSize(width: 256, height: 256)
         return NSImage(size: size, flipped: false) { rect in

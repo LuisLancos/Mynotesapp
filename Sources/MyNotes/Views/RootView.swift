@@ -11,7 +11,7 @@ struct RootView: View {
 
     /// The open note, when something dropped on the panel can be added to it.
     private var dropTarget: Note? {
-        guard state.selection.count == 1, let id = state.selection.first,
+        guard state.activeFile == nil, state.selection.count == 1, let id = state.selection.first,
               let note = store.note(id), !note.isTrashed, !note.isConcealed
         else { return nil }
         return note
@@ -49,11 +49,24 @@ struct RootView: View {
                         .frame(width: state.sidebarWidth)
                     PaneDivider(size: $state.sidebarWidth, range: AppState.sidebarRange)
                 }
-                NoteListView()
-                    .frame(width: state.listWidth)
-                PaneDivider(size: $state.listWidth, range: AppState.listRange)
-                DetailView()
-                    .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+                if let path = state.activeFile, let files = actions.documents, let document = files.document(at: path) {
+                    // A file takes the place of the notes until it is closed or you go back to them.
+                    FileViewerView(
+                        document: document,
+                        actions: actions,
+                        openLink: { files.follow($0) },
+                        save: { files.save(path) },
+                        close: { files.close(path) }
+                    )
+                    .id(path)
+                    .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    NoteListView()
+                        .frame(width: state.listWidth)
+                    PaneDivider(size: $state.listWidth, range: AppState.listRange)
+                    DetailView()
+                        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         // Links and files can be dropped anywhere on the panel: they go to the open note, or start a new one.

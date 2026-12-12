@@ -15,7 +15,7 @@ enum ReaderMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// A text file open in a reader window.
+/// A text file open in the notes panel.
 final class FileDocument: ObservableObject {
     let url: URL
     let language: LanguageDefinition?

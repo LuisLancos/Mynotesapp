@@ -15,6 +15,11 @@ struct CodeEditorView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CodeEditorContainer {
         let container = CodeEditorContainer()
+        // The keyboard goes straight into the file, ready to type or to find with ⌘F.
+        DispatchQueue.main.async { [weak container] in
+            guard let container, let window = container.window, !(window.firstResponder is NSTextView) else { return }
+            window.makeFirstResponder(container.textView)
+        }
         container.textView.delegate = context.coordinator
         container.textView.string = text
         container.textView.isEditable = isEditable

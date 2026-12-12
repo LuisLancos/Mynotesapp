@@ -9,7 +9,7 @@ final class AppActions: ObservableObject {
     let store: NotesStore
     let state: AppState
     weak var panelController: PanelController?
-    weak var documents: DocumentWindows?
+    weak var documents: OpenFiles?
     private var lockTimer: Timer?
 
     init(store: NotesStore, state: AppState) {
@@ -54,6 +54,7 @@ final class AppActions: ObservableObject {
         default: state.filter = .all
         }
         state.search = ""
+        state.activeFile = nil
         let id = store.createNote(text: text, topicID: topicID, groupID: groupID)
         for reference in references { store.addReference(reference, to: id) }
         state.pendingFocusNote = id
@@ -275,6 +276,7 @@ final class AppActions: ObservableObject {
     func add(_ items: [IncomingItem], to noteID: UUID?) -> Bool {
         let made = items.compactMap { reference(for: $0) }
         guard !made.isEmpty else { return false }
+        state.activeFile = nil
 
         guard let noteID else {
             let id = newNote(references: made.map(\.reference))
@@ -468,7 +470,7 @@ final class AppActions: ObservableObject {
     func openFileInReader() {
         let panel = NSOpenPanel()
         panel.title = "Open a File"
-        panel.message = "Text, Markdown and code open in the reader. Pictures, videos and other files start a new note."
+        panel.message = "Text, Markdown and code open here for editing. Pictures, videos and other files start a new note."
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.showsHiddenFiles = true

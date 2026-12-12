@@ -44,9 +44,12 @@ struct SidebarView: View {
 
     private var filterBinding: Binding<NoteFilter?> {
         Binding(
-            get: { state.filter },
+            // While a file is showing, no list of notes is selected; picking one goes back to the notes.
+            get: { state.activeFile == nil ? state.filter : nil },
             set: { new in
-                guard let new, new != state.filter else { return }
+                guard let new else { return }
+                state.activeFile = nil
+                guard new != state.filter else { return }
                 state.filter = new
                 state.selection = []
             }
@@ -176,10 +179,12 @@ struct SidebarView: View {
         }
     }
 
-    /// A file outside the notes: open in a reader window, or opened lately.
+    /// A file outside the notes: open now, or opened lately. Clicking shows it in the panel.
     private func fileRow(_ path: String) -> some View {
         let url = URL(fileURLWithPath: path)
         let isOpen = state.openFiles.contains(path)
+        let isShowing = state.activeFile == path
+        let unsaved = state.unsavedFiles.contains(path)
         let exists = FileManager.default.fileExists(atPath: path)
         return Button {
             if exists {
@@ -196,15 +201,24 @@ struct SidebarView: View {
                     .foregroundStyle(exists ? Color.primary : Color.secondary)
                 Spacer(minLength: 4)
                 if isOpen {
-                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                    Circle().fill(unsaved ? Color.orange : Color.accentColor).frame(width: 7, height: 7)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help((isOpen ? "Open now — " : "") + (path as NSString).abbreviatingWithTildeInPath)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isShowing ? Color.primary.opacity(0.12) : Color.clear)
+                .padding(.horizontal, 10)
+        )
+        .help((unsaved ? "Changes not saved — " : isOpen ? "Open now — " : "") + (path as NSString).abbreviatingWithTildeInPath)
         .contextMenu {
             Button("Open") { actions.openFile(url) }
+            if isOpen {
+                if unsaved { Button("Save") { actions.documents?.save(path) } }
+                Button("Close") { actions.documents?.close(path) }
+            }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Button("Start a Note About It") { actions.add([.file(url)], to: nil) }
             Divider()

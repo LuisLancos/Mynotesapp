@@ -280,7 +280,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// Clicking in another app takes the keyboard away from the panel, which closes it unless pinned.
-    /// One of our own popovers, dialogs or reader windows taking the keyboard does not.
+    /// One of our own popovers or dialogs taking the keyboard does not.
     func windowDidResignKey(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.panel.isVisible, !self.state.pinned, !self.panel.isKeyWindow else { return }

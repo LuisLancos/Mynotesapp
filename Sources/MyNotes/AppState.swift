@@ -24,8 +24,12 @@ final class AppState: ObservableObject {
     @Published var notice: String?
     /// Show notes formatted for reading instead of as editable text.
     @Published var showFormatted = false
-    /// Files open in reader windows right now, oldest first.
+    /// The file the panel shows in place of the notes, if any.
+    @Published var activeFile: String?
+    /// Files open right now, oldest first.
     @Published private(set) var openFiles: [String] = []
+    /// Open files with changes that are not saved yet.
+    @Published private(set) var unsavedFiles: Set<String> = []
     /// Files opened lately, newest first. Remembered between launches.
     @Published private(set) var recentFiles: [String] {
         didSet { UserDefaults.standard.set(recentFiles, forKey: "recentFiles") }
@@ -69,6 +73,13 @@ final class AppState: ObservableObject {
 
     func fileClosed(_ path: String) {
         openFiles.removeAll { $0 == path }
+        unsavedFiles.remove(path)
+        if activeFile == path { activeFile = nil }
+    }
+
+    func setUnsaved(_ path: String, _ unsaved: Bool) {
+        guard unsaved != unsavedFiles.contains(path) else { return }
+        if unsaved { unsavedFiles.insert(path) } else { unsavedFiles.remove(path) }
     }
 
     func forgetFile(_ path: String) {
