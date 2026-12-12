@@ -85,6 +85,135 @@ enum FeatureCheck {
         return String(describing: Swift.type(of: responder))
     }
 
+    /// A mouse click sent the way a real one arrives. The point is in the window.
+    private static func click(_ point: NSPoint, in window: NSWindow) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+    }
+
+    /// Sets the notes password the way you do: click the padlock above a note, type the password twice,
+    /// click Set Password. Then Cancel and Unlock, also with clicks. Run with MYNOTES_CHECK_PASSWORD set.
+    static func runPasswordCheck(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {
+        let panel = panelController.panel
+        var steps: [(delay: TimeInterval, run: () -> Void)] = []
+        func step(_ delay: TimeInterval, _ run: @escaping () -> Void) { steps.append((delay, run)) }
+        func press(_ text: String, _ code: UInt16 = 0, in window: NSWindow) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code) { NSApp.postEvent(event, atStart: false) }
+        }
+        func write(_ text: String, in window: NSWindow) { for ch in text { press(String(ch), in: window) } }
+        /// The dialog, brought to the front in case another app took the keyboard meanwhile.
+        func dialog() -> (PasswordPrompt, NSWindow)? {
+            guard let prompt = PasswordPrompt.current, let window = prompt.window else { return nil }
+            if !window.isKeyWindow { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
+            return (prompt, window)
+        }
+        func clickPadlock() {
+            if !panel.isKeyWindow { NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil) }
+            // The padlock is the third button from the right, above the note.
+            click(NSPoint(x: panel.frame.width - 76, y: panel.frame.height - 17), in: panel)
+        }
+        func describe(_ prompt: PasswordPrompt) -> String {
+            "lengths=\(prompt.values.map(\.count)) match=\(prompt.matches.map { String($0) } ?? "nothing to compare") buttonWorks=\(prompt.ready)"
+        }
+        var first: UUID?
+        var second: UUID?
+        step(1.0) {
+            panelController.show()
+            first = actions.newNote(text: "A note to encrypt\n\nSecret text.")
+        }
+        step(1.0) { clickPadlock() }
+        step(2.0) {
+            guard let (_, window) = dialog() else { print("CHECK padlock click: NO DIALOG"); return }
+            print("CHECK padlock click: dialog shown, size \(Int(window.frame.width))x\(Int(window.frame.height))")
+            Snapshotter.capture(window.contentView, to: out.appendingPathComponent("p0-empty.png"))
+            write("check password", in: window)
+            press("\t", 48, in: window)
+        }
+        step(0.6) {
+            guard let (prompt, window) = dialog() else { return }
+            print("CHECK Tab: cursorInSecondField=\(prompt.focusedField == 1) \(describe(prompt))")
+            write("check passwrd", in: window)
+        }
+        step(0.6) {
+            guard let (prompt, window) = dialog() else { return }
+            print("CHECK repeat with a slip: \(describe(prompt))")
+            if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
+        }
+        step(0.8) {
+            guard let (prompt, window) = dialog() else { print("CHECK click on the button with a slip: DIALOG CLOSED"); return }
+            print("CHECK click on the button with a slip: stillOpen=true passwordSet=\(store.hasVault)")
+            Snapshotter.capture(window.contentView, to: out.appendingPathComponent("p1-different.png"))
+            // Tick "Show what I type" with a click, then put the slip right.
+            if let spot = prompt.showBoxCentre { click(spot, in: window) }
+        }
+        step(0.6) {
+            guard let (prompt, window) = dialog() else { return }
+            print("CHECK click Show what I type: shown=\(prompt.showsText) cursorStillInSecondField=\(prompt.focusedField == 1) \(describe(prompt))")
+            for _ in 0..<3 { press("\u{7F}", 51, in: window) }
+            write("word", in: window)
+        }
+        step(0.6) {
+            guard let (prompt, window) = dialog() else { return }
+            print("CHECK slip put right: \(describe(prompt))")
+            Snapshotter.capture(window.contentView, to: out.appendingPathComponent("p2-match-shown.png"))
+            if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
+        }
+        step(1.5) {
+            print("CHECK click Set Password: dialogClosed=\(PasswordPrompt.current == nil) passwordSet=\(store.hasVault) noteEncrypted=\(first.flatMap { store.note($0)?.isEncrypted } ?? false)")
+            PasswordPrompt.current?.finish(accept: false)
+        }
+        // Lock, then encrypt another note: that asks for the password. Cancel with a click.
+        step(0.8) {
+            store.lock()
+            second = actions.newNote(text: "Another note\n\nMore secret text.")
+        }
+        step(1.0) { clickPadlock() }
+        step(2.0) {
+            guard let (prompt, window) = dialog() else { print("CHECK unlock dialog: NOT SHOWN"); return }
+            write("something", in: window)
+            if let spot = prompt.cancelButtonCentre { click(spot, in: window) }
+        }
+        step(1.2) {
+            print("CHECK click Cancel: dialogClosed=\(PasswordPrompt.current == nil) stillLocked=\(!store.isUnlocked) noteEncrypted=\(second.flatMap { store.note($0)?.isEncrypted } ?? false)")
+            PasswordPrompt.current?.finish(accept: false)
+        }
+        // Again: a wrong password with a click on Unlock, then the right one.
+        step(0.6) { clickPadlock() }
+        step(2.0) {
+            guard let (prompt, window) = dialog() else { print("CHECK unlock dialog: NOT SHOWN"); return }
+            write("not the password", in: window)
+            if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
+        }
+        step(1.5) {
+            guard let (prompt, window) = dialog() else { print("CHECK wrong password: dialog gone, unlocked=\(store.isUnlocked)"); return }
+            print("CHECK wrong password: says=\"\(prompt.problem)\" unlocked=\(store.isUnlocked) cursorInField=\(prompt.focusedField == 0)")
+            Snapshotter.capture(window.contentView, to: out.appendingPathComponent("p3-wrong.png"))
+            write("check password", in: window)
+        }
+        step(0.6) {
+            guard let (prompt, window) = dialog() else { return }
+            if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
+        }
+        step(1.5) {
+            print("CHECK click Unlock: dialogClosed=\(PasswordPrompt.current == nil) unlocked=\(store.isUnlocked) noteEncrypted=\(second.flatMap { store.note($0)?.isEncrypted } ?? false)")
+            PasswordPrompt.current?.finish(accept: false)
+        }
+        step(0.5) { NSApp.terminate(nil) }
+        var when = DispatchTime.now()
+        for item in steps {
+            when = when + item.delay
+            DispatchQueue.main.asyncAfter(deadline: when, execute: item.run)
+        }
+    }
+
     static func run(out: URL, panelController: PanelController, documents: OpenFiles, state: AppState, store: NotesStore, actions: AppActions) {
         let panel = panelController.panel
         // Pane sizes are remembered between runs; put back whatever was there when the check ends.
@@ -473,7 +602,7 @@ enum FeatureCheck {
             write("check password", in: dialog)
             print("CHECK password dialog, repeat put right: \(describe(prompt))")
             // Show what was typed: the text stays, and typing carries on in the same field.
-            prompt.visible = true
+            prompt.setShowsText(true)
         }
         step(0.6) {
             guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { return }
