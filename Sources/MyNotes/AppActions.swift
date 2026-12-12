@@ -10,7 +10,6 @@ final class AppActions: ObservableObject {
     let state: AppState
     weak var panelController: PanelController?
     weak var documents: OpenFiles?
-    private var lockTimer: Timer?
 
     init(store: NotesStore, state: AppState) {
         self.store = store
@@ -204,20 +203,12 @@ final class AppActions: ObservableObject {
         }
     }
 
-    /// Encrypted notes lock themselves a while after the panel is closed.
+    /// Encrypted notes lock as soon as the panel is closed: opening one again asks for the password.
     func panelDidClose() {
-        lockTimer?.invalidate()
-        guard store.isUnlocked else { return }
-        lockTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { [weak self] _ in
-            guard let self, self.panelController?.isVisible != true else { return }
-            self.store.lock()
-        }
+        if store.isUnlocked { store.lock() }
     }
 
-    func panelDidOpen() {
-        lockTimer?.invalidate()
-        lockTimer = nil
-    }
+    func panelDidOpen() {}
 
     // MARK: Topics
 

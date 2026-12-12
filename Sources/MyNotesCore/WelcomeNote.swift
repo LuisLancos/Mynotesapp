@@ -36,7 +36,7 @@ public enum WelcomeNote {
 
         ## Private and temporary notes
 
-        - **Encrypt** — the padlock encrypts a note with your notes password. The password is not stored anywhere, so a forgotten one cannot be recovered.
+        - **Encrypt** — the padlock encrypts a note with your notes password. Encrypted notes lock as soon as this panel closes, and ask for the password when you next open one. The password is not stored anywhere, so a forgotten one cannot be recovered.
         - **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a week, a month, or on a date you pick.
         - **Trash** — a deleted note waits in the Trash for 30 days.
 
@@ -62,6 +62,7 @@ public enum WelcomeNote {
     private static let earlier: Set<String> = [
         "fa28be94d70f325dfc595493f1eda54921c4782c078906fbae7e9ebebaa7761d",
         "20038b90d65addf753838d815105913e1a3705c8d2fc29845f31168eca109a25",
+        "28bd18c3bc2225f86ac599e5c0152976520841d97f46814e51de28f9e2e4d08a",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

@@ -126,6 +126,8 @@ enum FeatureCheck {
         var first: UUID?
         var second: UUID?
         step(1.0) {
+            // Pinned, so the panel does not close itself when another app is being used during the check.
+            state.pinned = true
             panelController.show()
             first = actions.newNote(text: "A note to encrypt\n\nSecret text.")
         }
@@ -203,8 +205,20 @@ enum FeatureCheck {
             if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
         }
         step(1.5) {
-            print("CHECK click Unlock: dialogClosed=\(PasswordPrompt.current == nil) unlocked=\(store.isUnlocked) noteEncrypted=\(second.flatMap { store.note($0)?.isEncrypted } ?? false)")
+            print("CHECK click Unlock: dialogClosed=\(PasswordPrompt.current == nil) unlocked=\(store.isUnlocked) noteEncrypted=\(second.flatMap { store.note($0)?.isEncrypted } ?? false) panelStillOpen=\(panel.isVisible)")
             PasswordPrompt.current?.finish(accept: false)
+        }
+        // Closing the panel locks the notes at once.
+        step(0.6) {
+            let before = store.isUnlocked
+            let readable = second.flatMap { store.note($0)?.text.contains("More secret text") } ?? false
+            panelController.hide()
+            print("CHECK close the panel: unlockedBefore=\(before) readableBefore=\(readable) lockedAfter=\(!store.isUnlocked) textGoneFromMemory=\(second.flatMap { store.note($0)?.text.isEmpty } ?? false)")
+            panelController.show()
+        }
+        step(1.0) {
+            print("CHECK reopen: stillLocked=\(!store.isUnlocked) panelVisible=\(panel.isVisible)")
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("p4-locked-after-reopen.png"))
         }
         step(0.5) { NSApp.terminate(nil) }
         var when = DispatchTime.now()
@@ -706,7 +720,7 @@ enum FeatureCheck {
         }
         step(0.8) {
             shot("f10-file-in-panel")
-            print("CHECK unsaved mark: \(names(state.unsavedFiles))")
+            print("CHECK unsaved mark: \(names(state.unsavedFiles)) changedInFile=\(documents.active?.isDirty ?? false)")
             // ⌘S, as the keyboard sends it.
             let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)
             let handled = key.map { NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false } ?? false

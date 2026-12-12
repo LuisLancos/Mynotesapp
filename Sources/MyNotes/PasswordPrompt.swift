@@ -306,6 +306,9 @@ final class PasswordPrompt: NSObject, NSTextFieldDelegate {
 
         Self.current = self
         self.window = window
+        // The window that had the keyboard gets it back afterwards, so the notes panel does not
+        // take the dialog closing for you leaving, and close (which would lock the notes again).
+        let before = NSApp.keyWindow
         NSApp.activate(ignoringOtherApps: true)
         let session = NSApp.beginModalSession(for: window)
         window.makeKeyAndOrderFront(nil)
@@ -317,6 +320,7 @@ final class PasswordPrompt: NSObject, NSTextFieldDelegate {
         }
         NSApp.endModalSession(session)
         window.orderOut(nil)
+        if let before, before.isVisible { before.makeKey() }
         Self.current = nil
         return accepted ? values : nil
     }
