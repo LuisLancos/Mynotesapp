@@ -222,6 +222,40 @@ public final class NotesStore: ObservableObject {
         updateNote(id) { $0.text = text }
     }
 
+    /// References taken out of a note by deleting their card, kept until the app quits so that
+    /// Undo, or pasting the card somewhere else, can bring them back.
+    private var removedReferences: [UUID: Reference] = [:]
+
+    /// Sets a note's text as the editor holds it, where a mark stands for each reference.
+    /// A reference whose mark is gone was deleted along with it; a mark that comes back
+    /// (Undo, or a card cut from another note) brings its reference back.
+    public func setBody(_ id: UUID, _ text: String) {
+        guard let current = note(id) else { return }
+        let marked = ReferenceMarks.ids(in: text)
+        let kept = Set(marked)
+        let dropped = current.references.filter { !kept.contains($0.id) }
+        let have = Set(current.references.map(\.id))
+        var returning: [Reference] = []
+        for refID in marked where !have.contains(refID) && !returning.contains(where: { $0.id == refID }) {
+            if let back = removedReferences[refID] ?? reference(anywhere: refID) { returning.append(back) }
+        }
+        updateNote(id) { note in
+            note.text = text
+            note.references.removeAll { !kept.contains($0.id) }
+            note.references.append(contentsOf: returning)
+        }
+        // Only forget and remember once the change has really been made (a locked note refuses it).
+        guard let after = self.note(id), after.text == text else { return }
+        for reference in dropped { removedReferences[reference.id] = reference }
+    }
+
+    private func reference(anywhere refID: UUID) -> Reference? {
+        for note in library.notes where !note.isConcealed {
+            if let found = note.references.first(where: { $0.id == refID }) { return found }
+        }
+        return nil
+    }
+
     private func updateNotes(_ ids: Set<UUID>, _ body: (inout Note) -> Void) {
         guard !ids.isEmpty else { return }
         var notes = library.notes
@@ -461,7 +495,13 @@ public final class NotesStore: ObservableObject {
     }
 
     public func removeReference(noteID: UUID, refID: UUID) {
-        updateNote(noteID) { $0.references.removeAll { $0.id == refID } }
+        if let reference = note(noteID)?.references.first(where: { $0.id == refID }) {
+            removedReferences[refID] = reference
+        }
+        updateNote(noteID) { note in
+            note.references.removeAll { $0.id == refID }
+            note.text = ReferenceMarks.replacing(in: note.text) { $0 == refID ? nil : ReferenceMarks.mark($0) }
+        }
     }
 
     // MARK: Encrypted notes
@@ -659,7 +699,7 @@ public final class NotesStore: ObservableObject {
 
     private func matchesSearch(_ note: Note, tokens: [String], topicNames: [UUID: String]) -> Bool {
         guard !tokens.isEmpty else { return true }
-        var haystack = note.text
+        var haystack = note.plainText
         for ref in note.references {
             haystack += "\n\(ref.title)\n\(ref.location)\n\(ref.comment)"
         }

@@ -192,6 +192,90 @@ enum FeatureCheck {
                 }
             }
         }
+        // 4b. References sit in the text, where they were pasted.
+        step(0.6) {
+            state.showFormatted = false
+            state.selection = [main]
+        }
+        step(1.2) {
+            guard let editor else { print("CHECK cards: no editor"); return }
+            let refs = store.note(main)?.references ?? []
+            print("CHECK cards: references=\(refs.count) cardsInText=\(editor.cardIDs.count) cardViews=\(editor.cardFrames.count) allInsideTheText=\(editor.cardFrames.values.allSatisfy { $0.height > 30 && $0.maxY <= editor.bounds.maxY + 1 })")
+
+            // A folder's path copied as text, pasted under a heading in the middle of the note.
+            let ns = editor.string as NSString
+            let heading = ns.range(of: "## What matters")
+            editor.setSelectedRange(NSRange(location: NSMaxRange(heading), length: 0))
+            let took = editor.takeIncoming(from: pasteboard(text: files.path))
+            let note = store.note(main)
+            let folder = note?.references.last
+            let text = note?.text ?? ""
+            let placedUnderHeading = folder.map { text.contains("## What matters\n" + ReferenceMarks.mark($0.id) + "\n") } ?? false
+            print("CHECK paste a folder's path: taken=\(took) kind=\(folder?.kind.rawValue ?? "-") title=\(folder?.title ?? "-") placedUnderHeading=\(placedUnderHeading) marks=\(ReferenceMarks.ids(in: text).count)/\(note?.references.count ?? 0)")
+            print("CHECK title and search ignore marks: title=\"\(note?.title ?? "")\" foundByMarkText=\(store.notes(filter: .all, search: "ref:").contains { $0.id == main })")
+        }
+        step(0.8) {
+            guard let editor else { return }
+            // A screenshot on the clipboard: a picture and nothing else.
+            let shotBoard = NSPasteboard.withUniqueName()
+            shotBoard.clearContents()
+            shotBoard.setData(try? Data(contentsOf: picture), forType: .png)
+            editor.pasteSource = shotBoard
+            let item = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            let enabled = editor.validateUserInterfaceItem(item)
+            let before = store.note(main)?.references.count ?? 0
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            editor.paste(nil)
+            let added = store.note(main)?.references.last
+            let saved = added.map { FileManager.default.fileExists(atPath: $0.location) && $0.location.contains("/Attachments/") } ?? false
+            print("CHECK paste a picture: pasteEnabled=\(enabled) added=\((store.note(main)?.references.count ?? 0) - before) savedInAttachments=\(saved) name=\(added?.title ?? "-")")
+
+            // A picture copied from a web page comes with its address: still the picture.
+            let webBoard = NSPasteboard.withUniqueName()
+            webBoard.clearContents()
+            webBoard.setData(try? Data(contentsOf: picture), forType: .png)
+            webBoard.setString("https://example.com/images/diagram.png", forType: .string)
+            let kinds = Incoming.items(from: webBoard, plainText: true, images: true).map { item -> String in
+                if case .file(let url) = item { return "picture file \(url.pathExtension)" }
+                return "link"
+            }
+            // Copied text that carries a picture of itself stays text.
+            let textBoard = NSPasteboard.withUniqueName()
+            textBoard.clearContents()
+            textBoard.setData(try? Data(contentsOf: picture), forType: .png)
+            textBoard.setString("Quarterly totals\t42", forType: .string)
+            print("CHECK picture with its address: \(kinds) textWithPicture=\(Incoming.items(from: textBoard, plainText: true, images: true).count) items")
+            editor.pasteSource = .general
+        }
+        step(1.2) {
+            shot("f1b-cards-in-text")
+            guard let editor, let last = store.note(main)?.references.last else { return }
+            let before = store.note(main)?.references.count ?? 0
+            editor.removeCard(last.id)
+            let after = store.note(main)?.references.count ?? 0
+            editor.undoManager?.undo()
+            let undone = store.note(main)?.references.count ?? 0
+            print("CHECK remove a card: \(before) → \(after), after Undo \(undone), cardBack=\(editor.cardIDs.contains(last.id))")
+
+            // Cut a card and paste it at the top: it moves.
+            if let first = editor.cardIDs.first, let at = (editor.string as NSString).range(of: "\u{FFFC}").location as Int?, at != NSNotFound {
+                let board = NSPasteboard.withUniqueName()
+                editor.setSelectedRange(NSRange(location: at, length: 1))
+                _ = editor.writeSelection(to: board, types: [.string])
+                let readable = board.string(forType: .string) ?? ""
+                editor.pasteSource = board
+                editor.delete(nil)
+                let gone = !(store.note(main)?.references.contains { $0.id == first } ?? true)
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                editor.paste(nil)
+                let back = store.note(main)?.references.contains { $0.id == first } ?? false
+                print("CHECK cut and paste a card: otherAppsGet=\"\(readable.prefix(60))\" goneAfterCut=\(gone) backAfterPaste=\(back) nowLast=\(editor.cardIDs.last == first)")
+                editor.pasteSource = .general
+            }
+        }
+        step(0.8) {
+            shot("f1c-after-moving-a-card")
+        }
         var inWork: UUID?
         step(0.8) {
             state.showFormatted = false

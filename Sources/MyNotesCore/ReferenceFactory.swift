@@ -36,6 +36,39 @@ public enum ReferenceFactory {
         return urls
     }
 
+    /// The files and folders named in pasted text, when the text is nothing but the paths of things
+    /// that exist on this Mac, one per line: `/Users/me/Projects/App` or `~/Documents/plan.md`.
+    /// Returns nil for anything else, so ordinary text is pasted as text.
+    public static func existingPaths(inPasted text: String) -> [URL]? {
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty, lines.count <= 50 else { return nil }
+        var urls: [URL] = []
+        for var line in lines {
+            // Paths copied from a terminal may be quoted, or have their spaces escaped.
+            for quote in ["\"", "'"] where line.count >= 2 && line.hasPrefix(quote) && line.hasSuffix(quote) {
+                line = String(line.dropFirst().dropLast())
+            }
+            let url: URL
+            if line.lowercased().hasPrefix("file://"), let parsed = URL(string: line), parsed.isFileURL {
+                url = parsed
+            } else if line.hasPrefix("/") || line == "~" || line.hasPrefix("~/") {
+                let expanded = (line as NSString).expandingTildeInPath
+                if FileManager.default.fileExists(atPath: expanded) {
+                    url = URL(fileURLWithPath: expanded)
+                } else {
+                    url = URL(fileURLWithPath: (line.replacingOccurrences(of: "\\ ", with: " ") as NSString).expandingTildeInPath)
+                }
+            } else {
+                return nil
+            }
+            guard url.path != "/", FileManager.default.fileExists(atPath: url.path) else { return nil }
+            urls.append(url.standardizedFileURL)
+        }
+        return urls
+    }
+
     public static func web(from input: String, title: String? = nil, now: Date = Date()) -> Reference? {
         guard let url = webURL(from: input) else { return nil }
         let fallback = url.host ?? url.absoluteString

@@ -18,10 +18,21 @@ enum Incoming {
     }
 
     /// - Parameters:
-    ///   - plainText: also accept text that is nothing but web addresses, as when an address is copied from the address bar.
+    ///   - plainText: also accept text that is nothing but web addresses, or nothing but the paths of files and
+    ///     folders on this Mac, as when an address is copied from the address bar or a path from a terminal.
     ///   - images: also accept a picture that has no file, saving it as an attachment.
     static func items(from pasteboard: NSPasteboard, plainText: Bool, images: Bool = false) -> [IncomingItem] {
         var result: [IncomingItem] = []
+        let files = (pasteboard.pasteboardItems ?? []).contains { $0.string(forType: .fileURL) != nil }
+        if images, !files, pasteboard.availableType(from: [.png, .tiff]) != nil {
+            // A picture copied from a web page comes with its address, and a screenshot with nothing else:
+            // both are the picture. Copied text that merely has a picture of itself alongside stays text.
+            let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isJustAnAddress = !text.isEmpty && ReferenceFactory.webAddresses(inPasted: text)?.count == 1
+            if text.isEmpty || isJustAnAddress, let saved = savePicture(from: pasteboard) {
+                return [.file(saved)]
+            }
+        }
         for item in pasteboard.pasteboardItems ?? [] {
             if let string = item.string(forType: .fileURL), let url = URL(string: string) {
                 result.append(.file((url as NSURL).filePathURL ?? url))
@@ -41,8 +52,8 @@ enum Incoming {
         if result.isEmpty, plainText, let text, let urls = ReferenceFactory.webAddresses(inPasted: text) {
             result = urls.map { .web($0.absoluteString, title: nil) }
         }
-        if result.isEmpty, images, text == nil, let saved = savePicture(from: pasteboard) {
-            result = [.file(saved)]
+        if result.isEmpty, plainText, let text, let paths = ReferenceFactory.existingPaths(inPasted: text) {
+            result = paths.map { .file($0) }
         }
         return result
     }

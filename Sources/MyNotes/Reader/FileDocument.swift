@@ -103,7 +103,7 @@ final class FileDocument: ObservableObject {
     private static let imagePattern = try? NSRegularExpression(pattern: #"(<img\b[^>]*?\bsrc=")([^"]+)(")"#)
 
     /// The preview cannot read files from disk itself, so local pictures are placed inside the page.
-    private static func embedLocalImages(in html: String, relativeTo folder: URL) -> String {
+    static func embedLocalImages(in html: String, relativeTo folder: URL) -> String {
         guard let re = imagePattern else { return html }
         let ns = html as NSString
         var out = ""
@@ -111,9 +111,16 @@ final class FileDocument: ObservableObject {
         var budget = 30_000_000
         for match in re.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             let src = HTMLEntities.decode(ns.substring(with: match.range(at: 2)))
-            guard !src.contains("://"), !src.hasPrefix("data:"), !src.hasPrefix("#") else { continue }
-            let path = src.removingPercentEncoding ?? src
-            let file = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
+            guard !src.hasPrefix("data:"), !src.hasPrefix("#") else { continue }
+            let file: URL
+            if src.hasPrefix("file://"), let local = URL(string: src) {
+                file = local
+            } else if src.contains("://") {
+                continue
+            } else {
+                let path = src.removingPercentEncoding ?? src
+                file = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
+            }
             let mime: String
             switch file.pathExtension.lowercased() {
             case "png": mime = "image/png"

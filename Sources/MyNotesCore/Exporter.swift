@@ -84,6 +84,48 @@ public struct Exporter {
         return lines
     }
 
+    /// A note's text as Markdown, with each reference written out where it sits in the note:
+    /// a link (or a picture) followed by your comments as a quote.
+    public static func body(of note: Note, pictures: Bool = false) -> String {
+        ReferenceMarks.replacing(in: note.text) { id in
+            guard let ref = note.references.first(where: { $0.id == id }) else { return nil }
+            return "\n" + markdown(for: ref, pictures: pictures) + "\n"
+        }
+    }
+
+    /// References that have no place in the text; they are listed after it.
+    public static func unplacedReferences(of note: Note) -> [Reference] {
+        let placed = Set(ReferenceMarks.ids(in: note.text))
+        return note.references.filter { !placed.contains($0.id) }
+    }
+
+    private static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "bmp", "svg"]
+
+    public static func markdown(for ref: Reference, pictures: Bool = false) -> String {
+        let title = (ref.title.isEmpty ? ref.location : ref.title)
+            .replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+        var lines: [String] = []
+        switch ref.kind {
+        case .web:
+            lines.append("[\(title)](\(ref.location))")
+        case .file, .folder:
+            let address = URL(fileURLWithPath: ref.location).absoluteString
+            if pictures, ref.kind == .file, pictureExtensions.contains((ref.location as NSString).pathExtension.lowercased()) {
+                lines.append("![\(title)](\(address))")
+                lines.append("")
+            }
+            lines.append("\(ref.kind == .folder ? "📁" : "📄") [\(title)](\(address)) — `\(ref.location)`")
+        }
+        let comment = ref.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !comment.isEmpty {
+            lines.append("")
+            for line in comment.split(separator: "\n", omittingEmptySubsequences: false) {
+                lines.append("> \(line)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// One note as a Markdown document with its details in a header block.
     public func markdown(for note: Note) -> String {
         var out = ["---", "title: \(yaml(note.title))"]
@@ -107,12 +149,13 @@ public struct Exporter {
         if let e = note.expiresAt { out.append("disappears: \(LibraryCoding.isoString(e))") }
         out.append("---")
         out.append("")
-        out.append(note.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        if !note.references.isEmpty {
+        out.append(Self.body(of: note).trimmingCharacters(in: .whitespacesAndNewlines))
+        let loose = Self.unplacedReferences(of: note)
+        if !loose.isEmpty {
             out.append("")
             out.append("## References")
             out.append("")
-            out.append(contentsOf: referenceLines(note.references))
+            out.append(contentsOf: referenceLines(loose))
         }
         return out.joined(separator: "\n") + "\n"
     }

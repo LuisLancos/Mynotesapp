@@ -168,8 +168,9 @@ public struct Note: Identifiable, Codable, Hashable {
     /// Encrypted and still locked: the text cannot be shown.
     public var isConcealed: Bool { sealed != nil && !isOpen }
 
+    /// The lines that have writing on them. The marks that place references are not writing.
     private var nonEmptyLines: [Substring] {
-        text.split(whereSeparator: \.isNewline)
+        plainText.split(whereSeparator: \.isNewline)
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
@@ -200,13 +201,14 @@ public struct Note: Identifiable, Codable, Hashable {
 
     /// The text after the title line.
     public var bodyWithoutTitle: String {
-        guard let first = nonEmptyLines.first else { return "" }
-        let rest = text[first.endIndex...]
-        return rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = plainText
+        guard let first = plain.split(whereSeparator: \.isNewline)
+            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return "" }
+        return plain[first.endIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var isEmpty: Bool {
-        sealed == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && references.isEmpty
+        sealed == nil && references.isEmpty && plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var isTrashed: Bool { deletedAt != nil }

@@ -274,20 +274,29 @@ final class AppActions: ObservableObject {
     /// With no note, a new note is started about them.
     @discardableResult
     func add(_ items: [IncomingItem], to noteID: UUID?) -> Bool {
-        let made = items.compactMap { reference(for: $0) }
-        guard !made.isEmpty else { return false }
-        state.activeFile = nil
-
         guard let noteID else {
+            let made = items.compactMap { reference(for: $0) }
+            guard !made.isEmpty else { return false }
+            state.activeFile = nil
             let id = newNote(references: made.map(\.reference))
             for item in made where item.needsTitle { fetchTitle(noteID: id, reference: item.reference) }
             return true
         }
+        return addReferences(items, to: noteID) != nil
+    }
+
+    /// Adds links and files to a note as references. Returns the ones that are new, for the editor to show
+    /// at the cursor (without that they sit at the end of the note), or nil if the note took nothing.
+    func addReferences(_ items: [IncomingItem], to noteID: UUID) -> [UUID]? {
+        let made = items.compactMap { reference(for: $0) }
+        guard !made.isEmpty else { return nil }
+        state.activeFile = nil
         guard let note = store.note(noteID), !note.isTrashed, !note.isConcealed else {
             NSSound.beep()
-            return false
+            return nil
         }
         var present = note.references
+        var added: [UUID] = []
         var newest: UUID?
         for item in made {
             // The same page or file twice is one reference: go to the one already there.
@@ -297,6 +306,7 @@ final class AppActions: ObservableObject {
             }
             store.addReference(item.reference, to: noteID)
             present.append(item.reference)
+            added.append(item.reference.id)
             newest = item.reference.id
             if item.needsTitle { fetchTitle(noteID: noteID, reference: item.reference) }
         }
@@ -305,7 +315,7 @@ final class AppActions: ObservableObject {
         if let newest {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [state] in state.focusReferenceID = newest }
         }
-        return true
+        return added
     }
 
     /// Opens a file the way that suits it: text and code in the reader, anything else as a new note pointing at it.
@@ -365,14 +375,19 @@ final class AppActions: ObservableObject {
     }
 
     func pickFilesToAdd(to noteID: UUID) {
+        add(pickFiles(), to: noteID)
+    }
+
+    /// Asks for documents, pictures, videos or folders to point a note at.
+    func pickFiles() -> [IncomingItem] {
         let panel = NSOpenPanel()
         panel.title = "Add Documents, Pictures, Videos or Folders"
         panel.prompt = "Add"
         panel.allowsMultipleSelection = true
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        guard panel.runModal() == .OK else { return }
-        add(panel.urls.map { .file($0) }, to: noteID)
+        guard panel.runModal() == .OK else { return [] }
+        return panel.urls.map { .file($0) }
     }
 
     /// Takes what was dropped on the panel. With no note it starts a new one.
@@ -495,7 +510,10 @@ final class AppActions: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            var text = note.text
+            // References are written out where they sit, as links with your comments.
+            var placed = note
+            placed.text = note.placedText
+            var text = Exporter.body(of: placed)
             if !text.hasSuffix("\n") { text += "\n" }
             try text.write(to: url, atomically: true, encoding: .utf8)
             NSWorkspace.shared.activateFileViewerSelecting([url])

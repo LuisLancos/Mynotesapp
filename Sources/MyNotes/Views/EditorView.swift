@@ -17,6 +17,8 @@ struct EditorView: View {
     @State private var showTopics = false
     @State private var format: FormatCommand?
     @State private var formatToken = 0
+    @State private var incoming: [IncomingItem] = []
+    @State private var incomingToken = 0
 
     var body: some View {
         if let note = store.note(noteID) {
@@ -37,50 +39,62 @@ struct EditorView: View {
             } else {
                 toolbar(note)
                 Divider()
-                formatBar
+                formatBar(note)
             }
             Divider()
             if state.showFormatted {
                 MarkdownWebView(
                     title: note.title,
-                    html: Self.formattedBody(note.text),
+                    html: Self.formattedBody(note),
                     baseURL: FileManager.default.homeDirectoryForCurrentUser,
                     openLink: { NSWorkspace.shared.open($0) }
                 )
                 .frame(minHeight: 110, maxHeight: .infinity)
             } else {
                 NoteTextView(
+                    // The text with a mark for each reference; the editor shows a card at each mark.
                     text: Binding(
-                        get: { store.note(noteID)?.text ?? "" },
-                        set: { store.setText(noteID, $0) }
+                        get: { store.note(noteID)?.placedText ?? "" },
+                        set: { store.setBody(noteID, $0) }
                     ),
                     isEditable: !note.isTrashed,
                     focusToken: state.focusEditorToken,
                     focusOnAppear: state.pendingFocusNote == noteID,
                     format: format,
                     formatToken: formatToken,
-                    onIncoming: { actions.add($0, to: noteID) }
+                    references: Set(note.references.map(\.id)),
+                    makeCard: { [store, state, actions] refID, remove in
+                        AnyView(
+                            InlineReferenceCard(noteID: noteID, refID: refID, remove: remove)
+                                .environmentObject(store)
+                                .environmentObject(state)
+                                .environmentObject(actions)
+                        )
+                    },
+                    describeReference: { [store] refID in
+                        store.note(noteID)?.references.first { $0.id == refID }.map { "\($0.title) — \($0.location)" }
+                    },
+                    onIncoming: { actions.addReferences($0, to: noteID) },
+                    incoming: incoming,
+                    incomingToken: incomingToken
                 )
                 .overlay(alignment: .topLeading) {
-                    if note.text.isEmpty {
-                        Text("Start typing — the first line becomes the title")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .padding(.leading, 19)
-                            .padding(.top, 12)
-                            .allowsHitTesting(false)
+                    if note.text.isEmpty, note.references.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Start typing — the first line becomes the title")
+                                .font(.system(size: 18, weight: .semibold))
+                            Text("Paste or drop a link, a file, a folder or a picture anywhere in the text. Each one sits where you put it, with room for your comments.")
+                                .font(.callout)
+                        }
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 19)
+                        .padding(.trailing, 19)
+                        .padding(.top, 12)
+                        .allowsHitTesting(false)
                     }
                 }
                 .frame(minHeight: 110, maxHeight: .infinity)
             }
-
-            if note.references.count > 2 {
-                PaneDivider(size: $state.referencesHeight, range: AppState.referencesRange, vertical: false, grows: false)
-            } else {
-                Divider()
-            }
-            references(note)
-                .fixedSize(horizontal: false, vertical: true)
             Divider()
             footer(note)
         }
@@ -93,8 +107,12 @@ struct EditorView: View {
     }
 
     /// The note as a page to read: Markdown rendered, JSON laid out with indentation.
-    static func formattedBody(_ text: String) -> String {
-        if let json = TextFormats.prettyJSON(text) {
+    static func formattedBody(_ note: Note) -> String {
+        // References are written where they sit: a link, the picture itself for a picture, then your comments.
+        var placed = note
+        placed.text = note.placedText
+        let text = Exporter.body(of: placed, pictures: true)
+        if note.references.isEmpty, let json = TextFormats.prettyJSON(text) {
             return "<pre><code>" + MarkdownRenderer.escape(json) + "</code></pre>"
         }
         // The first line is the note's title, so it is shown as one.
@@ -103,7 +121,8 @@ struct EditorView: View {
            !lines[first].hasPrefix("#"), !lines[first].hasPrefix("```"), !lines[first].hasPrefix("---") {
             lines[first] = "# " + lines[first]
         }
-        return MarkdownRenderer.html(from: lines.joined(separator: "\n"))
+        let html = MarkdownRenderer.html(from: lines.joined(separator: "\n"))
+        return FileDocument.embedLocalImages(in: html, relativeTo: FileManager.default.homeDirectoryForCurrentUser)
     }
 
     // MARK: Formatting
@@ -119,7 +138,18 @@ struct EditorView: View {
         .disabled(state.showFormatted)
     }
 
-    private var formatBar: some View {
+    /// Sends things to the editor to be added at the cursor.
+    private func addAtCursor(_ items: [IncomingItem]) {
+        guard !items.isEmpty else { return }
+        if state.showFormatted {
+            actions.add(items, to: noteID)
+        } else {
+            incoming = items
+            incomingToken += 1
+        }
+    }
+
+    private func formatBar(_ note: Note) -> some View {
         HStack(spacing: 6) {
             formatButton(.bold, "bold", "Bold")
             formatButton(.italic, "italic", "Italic")
@@ -129,6 +159,22 @@ struct EditorView: View {
             formatButton(.checkbox, "checklist", "Checklist")
             formatButton(.code, "chevron.left.forwardslash.chevron.right", "Code")
             formatButton(.quote, "text.quote", "Quote")
+            Divider().frame(height: 14)
+            Menu {
+                Button("Website…") {
+                    linkInput = ""
+                    linkInvalid = false
+                    showLinkPopover = true
+                }
+                Button("Page Open in Your Browser") { actions.addBrowserTab(to: noteID) }
+                Button("File, Folder or Picture…") { addAtCursor(actions.pickFiles()) }
+            } label: {
+                Label("Add", systemImage: "paperclip")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Add a website, file, folder or picture where the cursor is. You can also paste or drop one into the text.")
+            .popover(isPresented: $showLinkPopover, arrowEdge: .bottom) { linkPopover }
             Spacer()
             Picker("View", selection: $state.showFormatted) {
                 Text("Edit").tag(false)
@@ -312,77 +358,6 @@ struct EditorView: View {
 
     // MARK: References
 
-    private func references(_ note: Note) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Label("References", systemImage: "paperclip")
-                    .font(.subheadline.weight(.semibold))
-                if !note.references.isEmpty {
-                    Text("\(note.references.count)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if !note.isTrashed {
-                    Button {
-                        linkInput = ""
-                        linkInvalid = false
-                        showLinkPopover = true
-                    } label: {
-                        Label("Website", systemImage: "globe")
-                    }
-                    .help("Add a web page to comment on")
-                    .popover(isPresented: $showLinkPopover, arrowEdge: .top) { linkPopover }
-
-                    Button {
-                        actions.addBrowserTab(to: noteID)
-                    } label: {
-                        Label("Browser Tab", systemImage: "macwindow.badge.plus")
-                    }
-                    .help("Add the page that is open in your browser")
-
-                    Button {
-                        actions.pickFilesToAdd(to: noteID)
-                    } label: {
-                        Label("File or Folder", systemImage: "doc.badge.plus")
-                    }
-                    .help("Add a document, picture, video or folder from this Mac")
-                }
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-
-            if note.references.isEmpty {
-                Text("Paste a link, file or picture with ⌘V, or drop one anywhere on this note. Each gets its own box for your comments, and you can add as many as you like.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                let cards = VStack(spacing: 6) {
-                    ForEach(note.references) { reference in
-                        ReferenceCard(noteID: noteID, reference: reference, readOnly: note.isTrashed)
-                            .id(reference.id)
-                    }
-                }
-                // Short lists sit at their natural height; long ones scroll, and the bar above them resizes the area.
-                if note.references.count <= 2 {
-                    cards
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView { cards }
-                            .frame(height: state.referencesHeight)
-                            .onChange(of: state.focusReferenceID) { _, id in
-                                if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
-                            }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
     private var linkPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Add a Website").font(.headline)
@@ -409,8 +384,9 @@ struct EditorView: View {
     }
 
     private func addLink() {
-        if actions.addWebReference(to: noteID, input: linkInput) {
+        if ReferenceFactory.webURL(from: linkInput) != nil {
             showLinkPopover = false
+            addAtCursor([.web(linkInput, title: nil)])
         } else {
             linkInvalid = true
         }
@@ -424,7 +400,11 @@ struct EditorView: View {
             Text("·")
             Text("Edited \(note.updatedAt.formatted(date: .abbreviated, time: .shortened))")
             Spacer()
-            let words = note.text.split(whereSeparator: { $0.isWhitespace }).count
+            if !note.references.isEmpty {
+                Text("\(note.references.count) reference\(note.references.count == 1 ? "" : "s")")
+                Text("·")
+            }
+            let words = note.plainText.split(whereSeparator: { $0.isWhitespace }).count
             Text("\(words) word\(words == 1 ? "" : "s")")
         }
         .font(.caption)
@@ -435,11 +415,83 @@ struct EditorView: View {
     }
 }
 
+/// A reference as it shows inside a note's text. It follows the note, so the card stays current
+/// while its title or comments are edited.
+struct InlineReferenceCard: View {
+    let noteID: UUID
+    let refID: UUID
+    let remove: () -> Void
+    @EnvironmentObject var store: NotesStore
+
+    var body: some View {
+        if let note = store.note(noteID), let reference = note.references.first(where: { $0.id == refID }) {
+            ReferenceCard(noteID: noteID, reference: reference, readOnly: note.isTrashed, remove: remove)
+        } else {
+            Color.clear.frame(height: 1)
+        }
+    }
+}
+
+/// A picture file shown at a good size inside a note.
+struct NotePicture: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    private static var sizes: [String: CGSize] = [:]
+
+    /// The size to show a picture at, worked out from the file's header so the card's height is known at once.
+    static func size(of url: URL, maxWidth: CGFloat = 440, maxHeight: CGFloat = 300) -> CGSize? {
+        if let known = sizes[url.path] { return known }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber).map({ CGFloat(truncating: $0) }),
+              var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber).map({ CGFloat(truncating: $0) }),
+              width > 0, height > 0
+        else { return nil }
+        // Photos taken sideways say so; their width and height are the other way round.
+        if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, orientation >= 5 {
+            swap(&width, &height)
+        }
+        // Screenshots have two pixels to the point, so they are shown at half their pixel size at most.
+        let scale = min(1, maxWidth / (width / 2), maxHeight / (height / 2))
+        let size = CGSize(width: max(40, (width / 2 * scale).rounded()), height: max(30, (height / 2 * scale).rounded()))
+        sizes[url.path] = size
+        return size
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .quaternaryLabelColor))
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .task(id: url) {
+            let url = url
+            image = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1_400,
+                ]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                return NSImage(cgImage: cg, size: .zero)
+            }.value
+        }
+    }
+}
+
 /// A website, document or folder attached to a note, with room for your comments about it.
 struct ReferenceCard: View {
     let noteID: UUID
     let reference: Reference
     let readOnly: Bool
+    /// Takes the card out of the note's text. Without it the reference is removed directly.
+    var remove: (() -> Void)?
     @EnvironmentObject var store: NotesStore
     @EnvironmentObject var state: AppState
     @EnvironmentObject var actions: AppActions
@@ -467,8 +519,27 @@ struct ReferenceCard: View {
         // Any text file opens in MyNotes itself; only pictures, videos and the like go to another app.
         let readable = resolved.exists && (fileURL.map(AppActions.opensInReader) ?? false)
 
+        let pictureSize = resolved.exists && reference.kind == .file ? resolved.url.flatMap { NotePicture.size(of: $0) } : nil
+
+        VStack(alignment: .leading, spacing: 8) {
+        if let url = resolved.url, let pictureSize {
+            // A picture is shown as itself, not as a small thumbnail.
+            Button {
+                actions.open(reference)
+            } label: {
+                NotePicture(url: url).frame(width: pictureSize.width, height: pictureSize.height)
+            }
+            .buttonStyle(.plain)
+            .help("Open")
+        }
         HStack(alignment: .top, spacing: 9) {
-            if resolved.exists, reference.kind == .file, let url = resolved.url, FileThumbnail.isVisual(url) {
+            if pictureSize != nil {
+                Image(systemName: "photo")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24)
+                    .padding(.top, 2)
+            } else if resolved.exists, reference.kind == .file, let url = resolved.url, FileThumbnail.isVisual(url) {
                 Button {
                     actions.open(reference)
                 } label: {
@@ -541,7 +612,11 @@ struct ReferenceCard: View {
                 }
                 if !readOnly {
                     Button {
-                        store.removeReference(noteID: noteID, refID: reference.id)
+                        if let remove {
+                            remove()
+                        } else {
+                            store.removeReference(noteID: noteID, refID: reference.id)
+                        }
                     } label: {
                         Image(systemName: "xmark.circle")
                     }
@@ -551,8 +626,11 @@ struct ReferenceCard: View {
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
         }
+        }
         .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
         .onAppear(perform: takeFocusIfAsked)
         .onChange(of: state.focusReferenceID) { _, _ in takeFocusIfAsked() }
     }

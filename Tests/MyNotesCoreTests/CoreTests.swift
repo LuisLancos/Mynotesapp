@@ -611,6 +611,98 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertEqual(store.notes(filter: .trash).map(\.id), [apple])
     }
 
+    func testReferencesSitInsideTheText() {
+        let store = makeStore()
+        let id = store.createNote(text: "Plan\nsecond line")
+        let link = Reference(kind: .web, title: "Docs", location: "https://example.com/docs", comment: "read this")
+        let folder = Reference(kind: .folder, title: "App", location: "/tmp/App")
+        store.addReference(link, to: id)
+        store.addReference(folder, to: id)
+
+        // References made without a place count as sitting at the end.
+        XCTAssertEqual(store.note(id)!.placedText, "Plan\nsecond line\n\(ReferenceMarks.mark(link.id))\n\(ReferenceMarks.mark(folder.id))")
+        XCTAssertEqual(store.note(id)!.plainText, "Plan\nsecond line")
+
+        // The editor saves the text with the folder's card moved under the title.
+        let body = "Plan\n\(ReferenceMarks.mark(folder.id))\nsecond line\n\(ReferenceMarks.mark(link.id))\n"
+        store.setBody(id, body)
+        var note = store.note(id)!
+        XCTAssertEqual(note.text, body)
+        XCTAssertEqual(note.placedText, body)
+        XCTAssertEqual(note.references.count, 2)
+        XCTAssertEqual(note.title, "Plan")
+        XCTAssertEqual(note.preview, "second line")
+        XCTAssertEqual(note.plainText, "Plan\nsecond line\n")
+        XCTAssertTrue(store.notes(filter: .all, search: "read this").contains { $0.id == id })
+        XCTAssertFalse(store.notes(filter: .all, search: "ref").contains { $0.id == id }, "marks are not searched")
+
+        // Deleting a card deletes its reference; Undo brings both back.
+        let without = "Plan\nsecond line\n\(ReferenceMarks.mark(link.id))\n"
+        store.setBody(id, without)
+        XCTAssertEqual(store.note(id)!.references.map(\.id), [link.id])
+        store.setBody(id, body)
+        XCTAssertEqual(Set(store.note(id)!.references.map(\.id)), [link.id, folder.id])
+        XCTAssertEqual(store.note(id)!.references.first { $0.id == folder.id }?.title, "App")
+
+        // A card cut from one note and pasted into another moves the reference.
+        let other = store.createNote(text: "Other")
+        store.setBody(id, without)
+        store.setBody(other, "Other\n\(ReferenceMarks.mark(folder.id))")
+        XCTAssertEqual(store.note(other)!.references.map(\.title), ["App"])
+
+        // The remove button takes the mark away too.
+        store.removeReference(noteID: id, refID: link.id)
+        note = store.note(id)!
+        XCTAssertTrue(note.references.isEmpty)
+        XCTAssertEqual(note.text, "Plan\nsecond line\n")
+
+        // A note that is only a reference is named after it.
+        let only = store.createNote()
+        store.addReference(link, to: only)
+        store.setBody(only, ReferenceMarks.mark(link.id) + "\n")
+        XCTAssertEqual(store.note(only)!.title, "Docs")
+        XCTAssertFalse(store.note(only)!.isEmpty)
+    }
+
+    func testExportWritesReferencesWhereTheySit() {
+        let store = makeStore()
+        let id = store.createNote(text: "Trip")
+        let link = Reference(kind: .web, title: "Map", location: "https://example.com/map", comment: "the route")
+        let file = Reference(kind: .file, title: "ticket.pdf", location: "/tmp/ticket.pdf")
+        store.addReference(link, to: id)
+        store.addReference(file, to: id)
+        // Set outside the editor, so the ticket keeps its reference without a place in the text.
+        store.setText(id, "Trip\n\(ReferenceMarks.mark(link.id))\nafter the map")
+
+        let markdown = Exporter(library: store.library).markdown(for: store.note(id)!)
+        let map = markdown.range(of: "[Map](https://example.com/map)")
+        let after = markdown.range(of: "after the map")
+        XCTAssertNotNil(map)
+        XCTAssertTrue(map!.lowerBound < after!.lowerBound, "the link is written where its card sits")
+        XCTAssertTrue(markdown.contains("> the route"))
+        XCTAssertTrue(markdown.contains("## References"), "a reference with no place is still listed")
+        XCTAssertTrue(markdown.contains("ticket.pdf"))
+        XCTAssertFalse(markdown.contains("[[ref:"))
+    }
+
+    func testPastedPathsOfRealFilesAndFolders() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mynotes paths \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("plan.md")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(ReferenceFactory.existingPaths(inPasted: folder.path)?.map(\.path), [folder.standardizedFileURL.path])
+        XCTAssertEqual(ReferenceFactory.existingPaths(inPasted: "  \(folder.path)\n\(file.path)\n")?.count, 2)
+        XCTAssertEqual(ReferenceFactory.existingPaths(inPasted: "\"\(file.path)\"")?.count, 1)
+        XCTAssertEqual(ReferenceFactory.existingPaths(inPasted: file.path.replacingOccurrences(of: " ", with: "\\ "))?.count, 1)
+        XCTAssertEqual(ReferenceFactory.existingPaths(inPasted: file.absoluteString)?.count, 1)
+        XCTAssertNil(ReferenceFactory.existingPaths(inPasted: "/no/such/place/anywhere"))
+        XCTAssertNil(ReferenceFactory.existingPaths(inPasted: "see \(folder.path)"), "a sentence stays text")
+        XCTAssertNil(ReferenceFactory.existingPaths(inPasted: "/"))
+        XCTAssertNil(ReferenceFactory.existingPaths(inPasted: "and/or"))
+    }
+
     func testOlderLibrariesWithOneTopicStillLoad() throws {
         let topic = UUID()
         let note = UUID()
