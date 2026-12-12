@@ -10,6 +10,15 @@ struct NoteListView: View {
 
     var body: some View {
         let notes = store.notes(filter: state.filter, search: state.search, sort: state.sort)
+        let words = SearchText.words(state.search)
+        // How many more notes the search finds outside the part of the library that is on show.
+        let elsewhere: Int = {
+            guard !words.isEmpty else { return 0 }
+            switch state.filter {
+            case .all, .trash: return 0
+            default: return max(0, store.notes(filter: .all, search: state.search).count - notes.count)
+            }
+        }()
         let sections = store.sections(notes, grouping: state.grouping)
         let topicNames = store.topicNames
         let now = store.now()
@@ -22,16 +31,16 @@ struct NoteListView: View {
             header
             Divider()
             if notes.isEmpty {
-                emptyState
+                emptyState(elsewhere: elsewhere)
             } else {
                 ScrollViewReader { proxy in
                 List(selection: $state.selection) {
                     ForEach(sections) { section in
                         if state.grouping == .none {
-                            rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic)
+                            rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words)
                         } else {
                             Section("\(section.title) · \(section.notes.count)") {
-                                rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic)
+                                rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words)
                             }
                         }
                     }
@@ -53,7 +62,7 @@ struct NoteListView: View {
                 }
             }
             Divider()
-            footer(count: notes.count)
+            footer(count: notes.count, elsewhere: elsewhere)
         }
         .onChange(of: state.focusSearchToken) {
             searchFocused = true
@@ -65,12 +74,13 @@ struct NoteListView: View {
         DispatchQueue.main.async { proxy.scrollTo(id) }
     }
 
-    private func rows(_ notes: [Note], topicNames: [UUID: String], now: Date, showTopic: Bool) -> some View {
+    private func rows(_ notes: [Note], topicNames: [UUID: String], now: Date, showTopic: Bool, words: [String]) -> some View {
         ForEach(notes) { note in
             NoteRow(
                 note: note,
                 topicName: showTopic ? filedUnder(note, topicNames: topicNames) : nil,
                 now: now,
+                words: words,
                 toggleStar: { store.setStarred([note.id], !note.starred) }
             )
             .tag(note.id)
@@ -151,11 +161,16 @@ struct NoteListView: View {
         .padding(.vertical, 8)
     }
 
-    private var emptyState: some View {
+    private func emptyState(elsewhere: Int) -> some View {
         VStack(spacing: 8) {
             Spacer()
             if !state.search.isEmpty {
-                Text("No notes match “\(state.search)”").foregroundStyle(.secondary)
+                Text(elsewhere > 0 ? "No notes here match “\(state.search)”" : "No notes match “\(state.search)”")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                if elsewhere > 0 {
+                    Button("Show \(elsewhere) in All Notes") { state.filter = .all }
+                }
             } else if case .trash = state.filter {
                 Text("The Trash is empty").foregroundStyle(.secondary)
             } else {
@@ -167,15 +182,21 @@ struct NoteListView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func footer(count: Int) -> some View {
+    private func footer(count: Int, elsewhere: Int) -> some View {
         HStack {
             if state.selection.count > 1 {
                 Text("\(state.selection.count) of \(count) selected")
+            } else if !state.search.isEmpty {
+                Text("\(count) found")
             } else {
                 Text("\(count) note\(count == 1 ? "" : "s")")
             }
             Spacer()
-            if count > 1, state.listWidth >= 290 {
+            if elsewhere > 0 {
+                Button("\(elsewhere) more in All Notes") { state.filter = .all }
+                    .buttonStyle(.link)
+                    .help("The search looks in the part of your notes chosen on the left. Click to search all of them.")
+            } else if count > 1, state.listWidth >= 290 {
                 Text("⌘-click or ⇧-click to select several")
             }
         }
@@ -191,7 +212,22 @@ struct NoteRow: View {
     let note: Note
     let topicName: String?
     let now: Date
+    /// The words being searched for, marked wherever the row shows them.
+    var words: [String] = []
     let toggleStar: () -> Void
+
+    /// The text with the searched words marked.
+    private func marked(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        guard !words.isEmpty else { return out }
+        for range in SearchText.ranges(of: words, in: text) {
+            guard let from = AttributedString.Index(range.lowerBound, within: out),
+                  let to = AttributedString.Index(range.upperBound, within: out) else { continue }
+            out[from..<to].backgroundColor = .yellow
+            out[from..<to].foregroundColor = .black
+        }
+        return out
+    }
 
     private var dateLabel: String {
         let date = note.updatedAt
@@ -227,7 +263,7 @@ struct NoteRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text(note.title)
+                    Text(marked(note.title))
                         .fontWeight(.semibold)
                         .foregroundStyle(note.isConcealed ? Color.secondary : Color.primary)
                         .lineLimit(1)
@@ -238,8 +274,22 @@ struct NoteRow: View {
                         .monospacedDigit()
                 }
                 let preview = note.preview
-                if !preview.isEmpty {
-                    Text(preview)
+                // While searching, the line that has the match takes the place of the usual second line.
+                if let match = note.searchMatch(words: words), match.place != .title {
+                    HStack(spacing: 4) {
+                        if match.place == .card {
+                            Image(systemName: "paperclip")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .help("Found in a card of this note")
+                        }
+                        Text(marked(match.line))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else if !preview.isEmpty {
+                    Text(marked(preview))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

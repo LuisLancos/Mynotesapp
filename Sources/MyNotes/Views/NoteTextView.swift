@@ -70,6 +70,10 @@ struct NoteTextView: NSViewRepresentable {
     /// Things to add at the cursor, sent by the buttons above the note.
     var incoming: [IncomingItem] = []
     var incomingToken = 0
+    /// The words being searched for: they are marked in the text, and the first one is brought into view.
+    var highlight: [String] = []
+    /// The card to bring into view when the words are in a card and not in the text.
+    var highlightReference: UUID?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -127,6 +131,7 @@ struct NoteTextView: NSViewRepresentable {
         textView.onIncoming = onIncoming
         textView.makeCard = makeCard
         textView.describeReference = describeReference
+        let replaced = context.coordinator.currentText != text
         if context.coordinator.currentText != text {
             // The note changed somewhere else (a reference was added from a button, say).
             context.coordinator.currentText = text
@@ -154,6 +159,12 @@ struct NoteTextView: NSViewRepresentable {
         }
         // A card may have grown or shrunk (a longer comment, a new title).
         DispatchQueue.main.async { textView.layoutCards() }
+        let coordinator = context.coordinator
+        if coordinator.lastHighlight != highlight || (replaced && !highlight.isEmpty) {
+            let changed = coordinator.lastHighlight != highlight
+            coordinator.lastHighlight = highlight
+            DispatchQueue.main.async { coordinator.showSearch(reveal: changed) }
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -164,6 +175,31 @@ struct NoteTextView: NSViewRepresentable {
         var lastFocusToken = 0
         var lastFormatToken = 0
         var lastIncomingToken = 0
+        var lastHighlight: [String] = []
+
+        /// Marks the searched words in the text. With `reveal`, also scrolls to the first of them, or to
+        /// the card that has them. The marks are drawn over the text and are not part of the note.
+        func showSearch(reveal: Bool) {
+            guard let textView, let layout = textView.layoutManager else { return }
+            let string = textView.string
+            layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (string as NSString).length))
+            guard !lastHighlight.isEmpty else { return }
+            let found = SearchText.ranges(of: lastHighlight, in: string).map { NSRange($0, in: string) }
+            for range in found {
+                layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.5), forCharacterRange: range)
+            }
+            guard reveal else { return }
+            if let first = found.first {
+                textView.scrollRangeToVisible(first)
+            } else if let card = parent.highlightReference, let storage = textView.textStorage {
+                storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+                    guard (value as? ReferenceAttachment)?.referenceID == card else { return }
+                    textView.scrollRangeToVisible(range)
+                    stop.pointee = true
+                }
+            }
+        }
+
         /// The note's own Undo history. The cards are SwiftUI views, and SwiftUI takes over the grouping of
         /// whatever Undo history its views find; sharing one made a single Undo take back many changes.
         private let undo = StepUndoManager()
@@ -191,6 +227,7 @@ struct NoteTextView: NSViewRepresentable {
                 NoteTextStyle.apply(to: textView)
             }
             textView.layoutCards()
+            if !lastHighlight.isEmpty { showSearch(reveal: false) }
         }
     }
 }

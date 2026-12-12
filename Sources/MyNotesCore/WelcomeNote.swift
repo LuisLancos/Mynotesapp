@@ -14,7 +14,7 @@ public enum WelcomeNote {
         - **Colours** — the circle at the top right of a note gives it a colour label.
         - **Star and VIP** — the star marks a note, and the crown keeps it at the top of the list whatever the order.
         - **Order** — the ⇅ button sorts the list by date edited, date created or title, and groups it by date created, topic or group.
-        - **Search** — ⌘F looks through all your notes.
+        - **Search** — ⌘F looks through titles, the text of your notes, their cards (title, address and comment) and topic names. Type several words to find notes that have all of them. The list shows the line that was found, and the words are marked in the note.
         - **Several at once** — ⌘-click or ⇧-click notes to delete, file, colour, star or export them together.
 
         ## Links, files and pictures inside a note
@@ -65,6 +65,7 @@ public enum WelcomeNote {
         "28bd18c3bc2225f86ac599e5c0152976520841d97f46814e51de28f9e2e4d08a",
         "5f47bb586c80a20583334b2d553a7620b6547e47246cd3e44d998d8ecf795f87",
         "6cc1cc2527b9d622752c06610642db5fe3491a43003f840102f4fa1142ba76de",
+        "7a0d8b462352770a0dafc130842641389940b52f1c7c91e884452d726e16e046",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

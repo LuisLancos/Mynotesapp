@@ -283,6 +283,104 @@ enum FeatureCheck {
         runInTurn(steps)
     }
 
+    /// Search, as it shows in the panel: what is found, the line shown for it, the marks in the note.
+    /// Run with MYNOTES_CHECK_SEARCH set.
+    static func runSearchCheck(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {
+        let panel = panelController.panel
+        var steps: [(delay: TimeInterval, run: () -> Void)] = []
+        func step(_ delay: TimeInterval, _ run: @escaping () -> Void) { steps.append((delay, run)) }
+        func titles(_ search: String, _ filter: NoteFilter = .all) -> [String] {
+            store.notes(filter: filter, search: search).map(\.title)
+        }
+        func editor() -> NoteNSTextView? {
+            func find(_ view: NSView) -> NoteNSTextView? {
+                (view as? NoteNSTextView) ?? view.subviews.lazy.compactMap(find).first
+            }
+            return panel.contentView.flatMap(find)
+        }
+        /// How many stretches of the note are marked, and whether the first is on show.
+        func marks() -> String {
+            guard let view = editor(), let layout = view.layoutManager else { return "no editor" }
+            let length = (view.string as NSString).length
+            var count = 0
+            var first: NSRange?
+            var at = 0
+            while at < length {
+                var range = NSRange()
+                let colour = layout.temporaryAttribute(.backgroundColor, atCharacterIndex: at, effectiveRange: &range)
+                if colour != nil { count += 1; if first == nil { first = range } }
+                at = max(NSMaxRange(range), at + 1)
+            }
+            var visible = false
+            if let first, let container = view.textContainer {
+                let glyphs = layout.glyphRange(forCharacterRange: first, actualCharacterRange: nil)
+                let box = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                visible = view.visibleRect.intersects(box)
+            }
+            return "marked=\(count) firstOnShow=\(visible)"
+        }
+        var long: UUID?
+        var work: UUID?
+        step(1.0) {
+            state.pinned = true
+            state.sidebarVisible = true
+            panelController.show()
+            work = actions.topicID(named: "Work")
+            let filler = (1...60).map { "Line \($0) of ordinary writing about nothing in particular." }.joined(separator: "\n")
+            long = actions.newNote(text: "Quarterly planning\n\(filler)\nThe budget for the Zürich offsite is approved.\nMore lines after it.")
+            _ = actions.newNote(text: "Zurich travel\nFlights and hotel for the trip.")
+            _ = actions.newNote(
+                text: "Reading list\nThings to look at later.",
+                references: [Reference(kind: .web, title: "Swift concurrency guide", location: "https://example.com/concurrency", comment: "Read the part about actors\nbefore the offsite")]
+            )
+            let shopping = actions.newNote(text: "Shopping\nMilk, bread, coffee.")
+            if let work { store.assignTopic(work, to: [shopping]) }
+        }
+        step(0.8) {
+            print("CHECK search title: \(titles("zurich"))  (title match first, accents ignored)")
+            print("CHECK search body: \(titles("budget approved"))")
+            print("CHECK search card title: \(titles("concurrency guide"))  card comment: \(titles("actors"))  card address: \(titles("example.com"))")
+            print("CHECK search topic name: \(titles("work"))  nothing: \(titles("xyzzy"))")
+            state.filter = .all
+            state.search = "offsite"
+        }
+        step(1.2) {
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s1-search-offsite.png"))
+            let found = store.notes(filter: .all, search: state.search)
+            let lines = found.map { "\($0.title): [\($0.searchMatch(words: SearchText.words(state.search)).map { "\($0.place) \"\($0.line)\"" } ?? "-")]" }
+            print("CHECK rows for \"offsite\": \(lines)")
+            if let long { state.selection = [long] }
+        }
+        step(1.5) {
+            print("CHECK open a found note: \(marks())")
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s2-found-note.png"))
+            state.search = "ordinary"
+        }
+        step(1.0) {
+            print("CHECK change the search: \(marks())")
+            state.search = ""
+        }
+        step(0.8) {
+            print("CHECK clear the search: \(marks())")
+            state.search = "actors"
+            state.selection = Set(store.notes(filter: .all, search: "actors").prefix(1).map(\.id))
+        }
+        step(1.5) {
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s3-found-in-card.png"))
+            // Searching inside one topic says how many more there are elsewhere.
+            if let work { state.filter = .topic(work) }
+            state.search = "zurich"
+        }
+        step(1.2) {
+            print("CHECK search inside a topic: here=\(titles("zurich", state.filter).count) inAllNotes=\(titles("zurich").count)")
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s4-none-here.png"))
+            state.search = ""
+            state.filter = .all
+        }
+        step(0.5) { NSApp.terminate(nil) }
+        runInTurn(steps)
+    }
+
     static func run(out: URL, panelController: PanelController, documents: OpenFiles, state: AppState, store: NotesStore, actions: AppActions) {
         let panel = panelController.panel
         // Pane sizes are remembered between runs; put back whatever was there when the check ends.

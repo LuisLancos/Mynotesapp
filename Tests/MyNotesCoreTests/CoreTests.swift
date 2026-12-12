@@ -1013,3 +1013,146 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertNil(store.note(secret))
     }
 }
+
+final class SearchTests: XCTestCase {
+    private var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("mynotes-search-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func makeStore() -> NotesStore {
+        let store = NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60)
+        store.passwordIterations = 1_000
+        return store
+    }
+
+    func testSearchLooksInTitlesBodiesCardsAndNames() {
+        let store = makeStore()
+        let plan = store.createNote(text: "# Quarterly planning\nThe budget for the Zürich offsite is approved.")
+        let travel = store.createNote(text: "Zurich travel\nFlights and hotel.")
+        let reading = store.createNote(text: "Reading list")
+        store.addReference(Reference(kind: .web, title: "Swift concurrency guide", location: "https://example.com/concurrency", comment: "Read the part about actors\nbefore the offsite"), to: reading)
+        let group = store.addGroup(name: "Clients")
+        let topic = store.addTopic(name: "Acme", groupID: group)
+        store.assignTopic(topic, to: [travel])
+        func found(_ search: String) -> [UUID] { store.notes(filter: .all, search: search).map(\.id) }
+
+        XCTAssertEqual(found("PLANNING"), [plan], "title, whatever the case")
+        XCTAssertEqual(found("budget approved"), [plan], "every word, anywhere in the body")
+        XCTAssertEqual(found("budget hotel"), [], "not when the words are in different notes")
+        XCTAssertEqual(found("concurrency guide"), [reading], "card title")
+        XCTAssertEqual(found("actors"), [reading], "card comment")
+        XCTAssertEqual(found("example.com"), [reading], "card address")
+        XCTAssertEqual(found("acme"), [travel], "topic name")
+        XCTAssertEqual(found("clients"), [travel], "the name of the topic's group")
+        XCTAssertEqual(found("zurich"), [travel, plan], "accents ignored; the note with the word in its title comes first")
+        XCTAssertEqual(Set(found("offsite")), [plan, reading])
+        XCTAssertEqual(found("xyzzy"), [])
+
+        // What was found before is not remembered once the note changes.
+        store.setText(plan, "# Quarterly planning\nThe budget was moved to Geneva.")
+        XCTAssertEqual(found("zurich"), [travel])
+        XCTAssertEqual(found("geneva"), [plan])
+        store.updateReference(noteID: reading, refID: store.note(reading)!.references[0].id) { $0.comment = "Skip the part about actors, read tasks" }
+        XCTAssertEqual(found("tasks"), [reading])
+        XCTAssertEqual(found("offsite"), [])
+    }
+
+    func testTheRowShowsTheLineThatWasFound() {
+        let filler = (1...30).map { "Line \($0)" }.joined(separator: "\n")
+        let long = "A sentence that goes on for quite a while before it gets to the word everybody was looking for, which is marzipan."
+        var note = Note(text: "Planning\nSecond line\n\(filler)\n- The budget is approved\n\(long)")
+        note.references = [Reference(kind: .web, title: "Guide", location: "https://example.com/x", comment: "first line\nread about actors")]
+
+        XCTAssertEqual(note.searchMatch(words: ["planning"]), SearchMatch(place: .title))
+        XCTAssertEqual(note.searchMatch(words: ["BUDGET"]), SearchMatch(place: .body, line: "The budget is approved"), "the line, without its list mark")
+        XCTAssertEqual(note.searchMatch(words: ["planning", "budget"]), SearchMatch(place: .body, line: "The budget is approved"), "the word the title does not show")
+        XCTAssertEqual(note.searchMatch(words: ["actors"]), SearchMatch(place: .card, line: "read about actors"))
+        XCTAssertEqual(note.searchMatch(words: ["example.com"]), SearchMatch(place: .card, line: "https://example.com/x"))
+        XCTAssertNil(note.searchMatch(words: ["nowhere"]))
+        XCTAssertNil(note.searchMatch(words: []))
+        let cut = note.searchMatch(words: ["marzipan"])?.line ?? ""
+        XCTAssertTrue(cut.hasPrefix("…") && cut.hasSuffix("marzipan.") && cut.count < 60, "a long line is cut to the part with the word: \(cut)")
+
+        let text = "Café society and cafe culture"
+        XCTAssertEqual(SearchText.ranges(of: ["cafe", "CULT"], in: text).map { String(text[$0]) }, ["Café", "cafe", "cult"])
+        XCTAssertEqual(SearchText.ranges(of: ["soc", "society"], in: text).map { String(text[$0]) }, ["society"], "overlapping finds are one mark")
+    }
+
+    func testALockedNoteIsNotFoundByWhatSearchSawWhileItWasOpen() {
+        let store = makeStore()
+        let secret = store.createNote(text: "Bank details\nsort code 12-34-56")
+        XCTAssertTrue(store.createVault(password: "pw"))
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        XCTAssertEqual(store.notes(filter: .all, search: "sort code").map(\.id), [secret])
+        store.lock()
+        XCTAssertEqual(store.notes(filter: .all, search: "sort code").map(\.id), [])
+        XCTAssertEqual(store.notes(filter: .all, search: "bank").map(\.id), [secret], "still found by its title")
+        XCTAssertEqual(store.note(secret)?.searchMatch(words: ["bank"]), SearchMatch(place: .title))
+        XCTAssertNil(store.note(secret)?.searchMatch(words: ["sort"]))
+    }
+}
+
+final class RealLibrarySearchTests: XCTestCase {
+    /// Times search on a real library when MYNOTES_LIBRARY points at a copy of notes.json; skipped otherwise.
+    /// Prints counts and timings only, never what the notes say.
+    func testSearchOnARealLibrary() throws {
+        guard let path = ProcessInfo.processInfo.environment["MYNOTES_LIBRARY"] else {
+            throw XCTSkip("Set MYNOTES_LIBRARY to a copy of notes.json to run this test")
+        }
+        let store = NotesStore(fileURL: URL(fileURLWithPath: path), saveDelay: 3600)
+        let all = store.notes(filter: .all)
+        let sizes = all.map { $0.text.utf8.count }.sorted()
+        print("LIB notes=\(all.count) references=\(all.map(\.references.count).reduce(0, +)) bytes=\(sizes.reduce(0, +)) median=\(sizes[sizes.count / 2]) largest=\(sizes.last ?? 0)")
+
+        func time(_ label: String, _ query: String) {
+            let start = Date()
+            var hits = 0
+            for _ in 0..<5 { hits = store.notes(filter: .all, search: query).count }
+            print("LIB \(label): hits=\(hits) ms=\(Int(Date().timeIntervalSince(start) * 1000 / 5))")
+        }
+        time("no search", "")
+        time("one letter", "a")
+        time("common word", "the")
+        time("two words", "note test")
+        time("no match", "zzqxjv")
+
+        // Every note is found by a word of its title, of its body, and of each card.
+        func word(_ text: String) -> String? {
+            text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 4 }.last
+        }
+        var checked = (title: 0, body: 0, card: 0, address: 0, comment: 0)
+        var missed = (title: 0, body: 0, card: 0, address: 0, comment: 0)
+        for note in all.prefix(400) where !note.isConcealed {
+            if let w = word(note.title) {
+                checked.title += 1
+                if !store.notes(filter: .all, search: w).contains(where: { $0.id == note.id }) { missed.title += 1 }
+            }
+            if let w = word(note.bodyWithoutTitle) {
+                checked.body += 1
+                if !store.notes(filter: .all, search: w).contains(where: { $0.id == note.id }) { missed.body += 1 }
+            }
+            for ref in note.references.prefix(2) {
+                if let w = word(ref.title) {
+                    checked.card += 1
+                    if !store.notes(filter: .all, search: w).contains(where: { $0.id == note.id }) { missed.card += 1 }
+                }
+                if let w = word(ref.location) {
+                    checked.address += 1
+                    if !store.notes(filter: .all, search: w).contains(where: { $0.id == note.id }) { missed.address += 1 }
+                }
+                if let w = word(ref.comment) {
+                    checked.comment += 1
+                    if !store.notes(filter: .all, search: w).contains(where: { $0.id == note.id }) { missed.comment += 1 }
+                }
+            }
+        }
+        print("LIB found by a word: checked=\(checked) missed=\(missed)")
+    }
+}

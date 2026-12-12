@@ -16,6 +16,10 @@ enum Snapshotter {
         if env["MYNOTES_CHECK_FEATURES"] != nil {
             // Each line is written at once, so the results survive if the check has to be stopped.
             setlinebuf(stdout)
+            if env["MYNOTES_CHECK_SEARCH"] != nil {
+                FeatureCheck.runSearchCheck(out: out, panelController: panelController, state: state, store: store, actions: actions)
+                return
+            }
             if env["MYNOTES_CHECK_PASSWORD"] != nil {
                 FeatureCheck.runPasswordCheck(out: out, panelController: panelController, state: state, store: store, actions: actions)
                 return

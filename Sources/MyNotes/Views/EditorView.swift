@@ -83,7 +83,9 @@ struct EditorView: View {
                     },
                     onIncoming: { actions.addReferences($0, to: noteID) },
                     incoming: incoming,
-                    incomingToken: incomingToken
+                    incomingToken: incomingToken,
+                    highlight: SearchText.words(state.search),
+                    highlightReference: Self.cardMatching(SearchText.words(state.search), in: note)
                 )
                 .overlay(alignment: .topLeading) {
                     if note.text.isEmpty, note.references.isEmpty {
@@ -347,6 +349,14 @@ struct EditorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+    }
+
+    /// The first card that has one of the searched words in its title, comment or address.
+    static func cardMatching(_ words: [String], in note: Note) -> UUID? {
+        guard !words.isEmpty else { return nil }
+        return note.references.first { card in
+            words.contains { SearchText.contains("\(card.title)\n\(card.comment)\n\(card.location)", $0) }
+        }?.id
     }
 
     /// The names of the note's topics and groups, for the toolbar.

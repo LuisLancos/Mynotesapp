@@ -599,6 +599,8 @@ public final class NotesStore: ObservableObject {
             notes[i].isOpen = false
         }
         library.notes = notes
+        // Search must not keep the readable text of a locked note either.
+        for note in notes where note.sealed != nil { searchIndex[note.id] = nil }
         vaultKey = nil
         isUnlocked = false
     }
@@ -742,31 +744,87 @@ public final class NotesStore: ObservableObject {
         return Set(note.groupIDs + note.topicIDs.compactMap { map[$0] }).intersection(known)
     }
 
-    private func matchesSearch(_ note: Note, tokens: [String], topicNames: [UUID: String]) -> Bool {
-        guard !tokens.isEmpty else { return true }
+    /// What search looks through for one note, folded once and kept until the note changes.
+    private struct Searchable {
+        let text: String
+        let references: [Reference]
+        let lockedTitle: String?
+        let concealed: Bool
+        let folded: NSString
+        let title: NSString
+    }
+
+    private var searchIndex: [UUID: Searchable] = [:]
+
+    /// The note's title, body and cards as one folded text. Folding 1,000 notes on every key typed
+    /// made search slow; this does it once per note and again only when the note changes.
+    private func searchable(_ note: Note) -> Searchable {
+        if let kept = searchIndex[note.id], kept.concealed == note.isConcealed, kept.text == note.text,
+           kept.lockedTitle == note.lockedTitle, kept.references == note.references {
+            return kept
+        }
         // A locked note can be found by its title, when it keeps one, and by its topics and groups.
         var haystack = note.isConcealed ? (note.lockedTitle ?? "") : note.plainText
         for ref in note.references {
             haystack += "\n\(ref.title)\n\(ref.location)\n\(ref.comment)"
         }
-        for id in note.topicIDs {
-            if let name = topicNames[id] { haystack += "\n\(name)" }
+        let made = Searchable(
+            text: note.text, references: note.references, lockedTitle: note.lockedTitle,
+            concealed: note.isConcealed, folded: SearchText.fold(haystack) as NSString,
+            title: SearchText.fold(note.title) as NSString
+        )
+        searchIndex[note.id] = made
+        return made
+    }
+
+    /// The folded names of each topic (with its group's name) and of each group.
+    private var searchableNames: (topics: [UUID: String], groups: [UUID: String]) {
+        var groups: [UUID: String] = [:]
+        for group in library.groups { groups[group.id] = SearchText.fold(group.name) }
+        var topics: [UUID: String] = [:]
+        for topic in library.topics {
+            topics[topic.id] = SearchText.fold(topic.name) + "\n" + (topic.groupID.flatMap { groups[$0] } ?? "")
         }
-        for id in note.groupIDs {
-            if let name = library.groups.first(where: { $0.id == id })?.name { haystack += "\n\(name)" }
+        return (topics, groups)
+    }
+
+    private func matchesSearch(_ note: Note, words: [String], names: (topics: [UUID: String], groups: [UUID: String])) -> Bool {
+        guard !words.isEmpty else { return true }
+        let content = searchable(note).folded
+        return words.allSatisfy { word in
+            content.range(of: word, options: .literal).location != NSNotFound
+                || note.topicIDs.contains { names.topics[$0]?.contains(word) == true }
+                || note.groupIDs.contains { names.groups[$0]?.contains(word) == true }
         }
-        return tokens.allSatisfy {
-            haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    /// Notes with every searched word in the title first, each part keeping the order it had.
+    private func titleMatchesFirst(_ notes: [Note], words: [String]) -> [Note] {
+        guard !words.isEmpty else { return notes }
+        var inTitle: [Note] = []
+        var elsewhere: [Note] = []
+        for note in notes {
+            let title = searchable(note).title
+            if words.allSatisfy({ title.range(of: $0, options: .literal).location != NSNotFound }) {
+                inTitle.append(note)
+            } else {
+                elsewhere.append(note)
+            }
         }
+        return inTitle + elsewhere
     }
 
     /// The notes to show for a filter and search text, in the chosen order.
     public func notes(filter: NoteFilter, search: String = "", sort: NoteSort = .updated) -> [Note] {
         let groups = groupOfTopic
-        let names = topicNames
-        let tokens = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        let words = SearchText.words(search).map(SearchText.fold)
+        let names = words.isEmpty ? ([:], [:]) : searchableNames
+        if !words.isEmpty, searchIndex.count > library.notes.count + 200 {
+            let present = Set(library.notes.map(\.id))
+            searchIndex = searchIndex.filter { present.contains($0.key) }
+        }
         var result = library.notes.filter {
-            matches($0, filter, groupOfTopic: groups) && matchesSearch($0, tokens: tokens, topicNames: names)
+            matches($0, filter, groupOfTopic: groups) && matchesSearch($0, words: words, names: names)
         }
         if case .expiring = filter {
             // Soonest to disappear first.
@@ -783,7 +841,7 @@ public final class NotesStore: ObservableObject {
         case .title:
             result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }
-        return Self.vipFirst(result)
+        return Self.vipFirst(titleMatchesFirst(result, words: words))
     }
 
     /// VIP notes first, each part keeping the order it already had.
