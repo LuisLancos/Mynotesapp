@@ -67,7 +67,7 @@ enum FeatureCheck {
         return String(describing: Swift.type(of: responder))
     }
 
-    static func run(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {
+    static func run(out: URL, panelController: PanelController, documents: DocumentWindows, state: AppState, store: NotesStore, actions: AppActions) {
         let panel = panelController.panel
         // Pane sizes are remembered between runs; put back whatever was there when the check ends.
         let sizes = (state.sidebarWidth, state.listWidth, state.referencesHeight)
@@ -257,8 +257,46 @@ enum FeatureCheck {
             print("CHECK VIP: first under every sort=\(firsts)")
             state.selection = [json]
         }
+        // 11. Text files of any kind open in MyNotes, can be edited and saved, and are listed in the sidebar.
+        let envFile = files.appendingPathComponent(".env.local")
+        let jsonFile = files.appendingPathComponent("settings.json")
+        try? "API_URL=http://localhost:3000\n".write(to: envFile, atomically: true, encoding: .utf8)
+        try? #"{"debug":true}"#.write(to: jsonFile, atomically: true, encoding: .utf8)
+        let remembered = state.recentFiles
+        func readerWindow(_ file: URL) -> NSWindow? {
+            NSApp.windows.first { $0.representedURL?.lastPathComponent == file.lastPathComponent && $0.isVisible }
+        }
         step(0.8) {
             shot("f9-vip")
+            print("CHECK opens here: .env.local=\(AppActions.opensInReader(envFile)) settings.json=\(AppActions.opensInReader(jsonFile)) picture=\(AppActions.opensInReader(picture))")
+            actions.openFile(jsonFile)
+            actions.openFile(envFile)
+        }
+        step(1.5) {
+            let window = readerWindow(envFile)
+            let document = documents.document(for: window)
+            print("CHECK reader: window=\(window != nil) editable=\(document?.isEditable ?? false) language=\(document?.languageName ?? "-") openFiles=\(state.openFiles.map { ($0 as NSString).lastPathComponent })")
+            document?.text += "NEW_KEY=added in MyNotes\n"
+            window?.makeKeyAndOrderFront(nil)
+        }
+        step(0.8) {
+            Snapshotter.capture(readerWindow(envFile)?.contentView, to: out.appendingPathComponent("f10-reader-edited.png"))
+            documents.saveFrontDocument()
+            let saved = (try? String(contentsOf: envFile, encoding: .utf8)) ?? ""
+            print("CHECK edit and save: fileNowHasNewLine=\(saved.contains("NEW_KEY=added in MyNotes")) stillDirty=\(documents.document(for: readerWindow(envFile))?.isDirty ?? true)")
+            state.pinned = true
+            state.sidebarVisible = true
+            panelController.show()
+        }
+        step(1.0) {
+            shot("f11-external-files")
+            readerWindow(envFile)?.close()
+        }
+        step(0.6) {
+            print("CHECK after closing one: openFiles=\(state.openFiles.map { ($0 as NSString).lastPathComponent }) recentFirst=\(state.recentFiles.prefix(2).map { ($0 as NSString).lastPathComponent })")
+            readerWindow(jsonFile)?.close()
+            // Leave the real list of recent files as it was.
+            for path in state.recentFiles where !remembered.contains(path) { state.forgetFile(path) }
             state.selection = Set(store.notes(filter: .all).prefix(3).map(\.id))
         }
         step(0.8) {

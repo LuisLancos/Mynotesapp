@@ -14,7 +14,7 @@ enum Snapshotter {
         let files = (env["MYNOTES_SNAPSHOT_FILES"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
 
         if env["MYNOTES_CHECK_FEATURES"] != nil {
-            FeatureCheck.run(out: out, panelController: panelController, state: state, store: store, actions: actions)
+            FeatureCheck.run(out: out, panelController: panelController, documents: documents, state: state, store: store, actions: actions)
             return
         }
 

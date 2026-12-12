@@ -23,7 +23,9 @@ final class FileDocument: ObservableObject {
 
     @Published var text = ""
     @Published var savedText = ""
-    @Published var mode: ReaderMode
+    @Published var mode: ReaderMode {
+        didSet { if isMarkdown { UserDefaults.standard.set(mode.rawValue, forKey: "readerMarkdownMode") } }
+    }
     @Published var wrapLines: Bool {
         didSet { UserDefaults.standard.set(wrapLines, forKey: "readerWrapLines") }
     }
@@ -40,7 +42,9 @@ final class FileDocument: ObservableObject {
         self.url = url
         language = Languages.language(forFileNamed: url.lastPathComponent)
         isMarkdown = Languages.isMarkdown(fileNamed: url.lastPathComponent)
-        mode = isMarkdown ? .preview : .source
+        // Markdown opens with the text and its preview side by side, or however it was last left.
+        let saved = ReaderMode(rawValue: UserDefaults.standard.string(forKey: "readerMarkdownMode") ?? "")
+        mode = isMarkdown ? (saved ?? .split) : .source
         wrapLines = UserDefaults.standard.object(forKey: "readerWrapLines") as? Bool ?? true
         load()
     }

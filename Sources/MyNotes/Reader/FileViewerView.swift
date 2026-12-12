@@ -110,9 +110,17 @@ struct FileViewerView: View {
                 }
                 .help("Lay the JSON out with indentation")
             }
-            if document.isDirty {
-                Button("Save", action: save)
-                    .help("Save (⌘S)")
+            if document.problem == nil {
+                if document.isEditable {
+                    Button("Save", action: save)
+                        .disabled(!document.isDirty)
+                        .help(document.isDirty ? "Save your changes to the file (⌘S)" : "No changes to save")
+                } else {
+                    Label("Read only", systemImage: "lock")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .help("This file is not UTF-8 text, so it is shown without editing to avoid damaging it")
+                }
             }
             Button {
                 let reference = ReferenceFactory.file(at: document.url)

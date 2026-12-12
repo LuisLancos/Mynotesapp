@@ -15,7 +15,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 - **Several at once** — `⌘`-click or `⇧`-click notes to delete, file, colour, star, export or set them to disappear together.
 - **Export** — everything, or just the selected notes, as Markdown files in folders, one Markdown file, or a JSON backup. A single note can also be saved as a file with any name, such as `notes.md` or `.env`.
 - **Import from Mini Note** — brings in notes from Mini Note / Mini Note Pro with their dates and stars.
-- **File reader** — Markdown files open with a rendered preview; code files open with line numbers and syntax colours. Both can be edited and saved. Opening a picture, video or other file starts a note about it instead.
+- **File reader** — Markdown, code, JSON, `.env` and other text files open in MyNotes to read, edit and save, with a preview for Markdown and syntax colours for code. The sidebar's **External Files** section lists the files that are open and the ones opened lately. A text file attached to a note opens here too. Opening a picture, video or other file starts a note about it instead.
 
 ## Shortcuts
 

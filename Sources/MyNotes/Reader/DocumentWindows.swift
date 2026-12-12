@@ -41,6 +41,7 @@ final class DocumentWindows: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
 
         if let existing = entries[key(url)] {
+            actions.state.fileOpened(key(url))
             NSApp.activate(ignoringOtherApps: true)
             existing.window.makeKeyAndOrderFront(nil)
             return
@@ -76,6 +77,7 @@ final class DocumentWindows: NSObject, NSWindowDelegate {
             front.addTabbedWindow(window, ordered: .above)
         }
         entries[key(url)] = Entry(window: window, document: document)
+        actions.state.fileOpened(key(url))
 
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -87,7 +89,7 @@ final class DocumentWindows: NSObject, NSWindowDelegate {
             var target = link
             target.removeAllCachedResourceValues()
             let plain = URL(fileURLWithPath: link.path)
-            if FileManager.default.fileExists(atPath: plain.path), AppActions.isReadableHere(plain) {
+            if FileManager.default.fileExists(atPath: plain.path), AppActions.opensInReader(plain) {
                 open(plain)
             } else if FileManager.default.fileExists(atPath: plain.path) {
                 NSWorkspace.shared.open(plain)
@@ -141,6 +143,7 @@ final class DocumentWindows: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        for (path, entry) in entries where entry.window === window { actions.state.fileClosed(path) }
         entries = entries.filter { $0.value.window !== window }
         if entries.isEmpty {
             // Back to living only in the menu bar.

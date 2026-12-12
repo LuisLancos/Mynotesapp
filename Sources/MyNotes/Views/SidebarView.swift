@@ -111,6 +111,18 @@ struct SidebarView: View {
                         .buttonStyle(.link)
                     }
                 }
+                Section("External Files") {
+                    ForEach(state.externalFiles, id: \.self) { path in
+                        fileRow(path)
+                    }
+                    Button {
+                        actions.openFileInReader()
+                    } label: {
+                        Label("Open File…", systemImage: "plus")
+                    }
+                    .buttonStyle(.link)
+                    .help("Open a Markdown, code, JSON, .env or other text file to read and edit (⌘O)")
+                }
                 Section {
                     row("Trash", "trash", counts.trash)
                         .tag(NoteFilter.trash)
@@ -161,6 +173,42 @@ struct SidebarView: View {
             Button("Rename…") { prompt = .renameGroup(group) }
             Divider()
             Button("Delete Group…", role: .destructive) { actions.deleteGroup(group) }
+        }
+    }
+
+    /// A file outside the notes: open in a reader window, or opened lately.
+    private func fileRow(_ path: String) -> some View {
+        let url = URL(fileURLWithPath: path)
+        let isOpen = state.openFiles.contains(path)
+        let exists = FileManager.default.fileExists(atPath: path)
+        return Button {
+            if exists {
+                actions.openFile(url)
+            } else {
+                state.forgetFile(path)
+                actions.inform("“\(url.lastPathComponent)” can’t be found", "It may have been moved, renamed or deleted, so it was taken off the list.\n\n\(path)")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Label(url.lastPathComponent, systemImage: Languages.isMarkdown(fileNamed: url.lastPathComponent) ? "doc.richtext" : "doc.text")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(exists ? Color.primary : Color.secondary)
+                Spacer(minLength: 4)
+                if isOpen {
+                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help((isOpen ? "Open now — " : "") + (path as NSString).abbreviatingWithTildeInPath)
+        .contextMenu {
+            Button("Open") { actions.openFile(url) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            Button("Start a Note About It") { actions.add([.file(url)], to: nil) }
+            Divider()
+            Button("Remove from This List") { state.forgetFile(path) }
         }
     }
 

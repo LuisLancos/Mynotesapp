@@ -464,7 +464,8 @@ struct ReferenceCard: View {
     var body: some View {
         let resolved = ReferenceFactory.resolve(reference)
         let fileURL = reference.kind == .file ? resolved.url : nil
-        let readable = fileURL.map(AppActions.isReadableHere) ?? false
+        // Any text file opens in MyNotes itself; only pictures, videos and the like go to another app.
+        let readable = resolved.exists && (fileURL.map(AppActions.opensInReader) ?? false)
 
         HStack(alignment: .top, spacing: 9) {
             if resolved.exists, reference.kind == .file, let url = resolved.url, FileThumbnail.isVisual(url) {
@@ -498,7 +499,7 @@ struct ReferenceCard: View {
                         .truncationMode(.middle)
                 }
                 .buttonStyle(.link)
-                .help(readable ? "Read in MyNotes" : "Open")
+                .help(readable ? "Open in MyNotes to read and edit" : "Open")
 
                 TextField("Your comments about this…", text: binding(\.comment), axis: .vertical)
                     .textFieldStyle(.plain)
@@ -522,7 +523,7 @@ struct ReferenceCard: View {
                     } label: {
                         Image(systemName: "doc.text.magnifyingglass")
                     }
-                    .help("Read in MyNotes")
+                    .help("Open in MyNotes to read and edit")
                 }
                 Button {
                     actions.open(reference)

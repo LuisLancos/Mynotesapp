@@ -207,6 +207,8 @@ public enum Languages {
         if lower == "dockerfile" || lower.hasPrefix("dockerfile.") { return dockerfile }
         if lower == "makefile" || lower == "gnumakefile" || lower.hasSuffix(".mk") { return makefile }
         if [".zshrc", ".bashrc", ".bash_profile", ".zprofile", ".profile", ".env"].contains(lower) { return shell }
+        // .env.local, .env.example, production.env and the like.
+        if lower.hasPrefix(".env.") || lower.hasSuffix(".env") { return shell }
         if lower == "gemfile" || lower == "rakefile" || lower == "podfile" { return ruby }
         let ext = (lower as NSString).pathExtension
         return byExtension[ext]

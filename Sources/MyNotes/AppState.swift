@@ -24,6 +24,12 @@ final class AppState: ObservableObject {
     @Published var notice: String?
     /// Show notes formatted for reading instead of as editable text.
     @Published var showFormatted = false
+    /// Files open in reader windows right now, oldest first.
+    @Published private(set) var openFiles: [String] = []
+    /// Files opened lately, newest first. Remembered between launches.
+    @Published private(set) var recentFiles: [String] {
+        didSet { UserDefaults.standard.set(recentFiles, forKey: "recentFiles") }
+    }
     /// The reference whose comment box should take the keyboard, just after it was pasted or dropped.
     @Published var focusReferenceID: UUID?
     /// Pane sizes, set by dragging the dividers.
@@ -44,6 +50,7 @@ final class AppState: ObservableObject {
         sort = NoteSort(rawValue: defaults.string(forKey: "sort") ?? "") ?? .updated
         grouping = NoteGrouping(rawValue: defaults.string(forKey: "grouping") ?? "") ?? .none
         sidebarVisible = defaults.object(forKey: "sidebarVisible") as? Bool ?? true
+        recentFiles = defaults.stringArray(forKey: "recentFiles") ?? []
         func size(_ key: String, _ fallback: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {
             guard let saved = defaults.object(forKey: key) as? Double else { return fallback }
             return min(max(CGFloat(saved), range.lowerBound), range.upperBound)
@@ -51,6 +58,26 @@ final class AppState: ObservableObject {
         sidebarWidth = size("sidebarWidth", 200, AppState.sidebarRange)
         listWidth = size("listWidth", 310, AppState.listRange)
         referencesHeight = size("referencesHeight", 236, AppState.referencesRange)
+    }
+
+    // MARK: External files
+
+    func fileOpened(_ path: String) {
+        if !openFiles.contains(path) { openFiles.append(path) }
+        recentFiles = Array(([path] + recentFiles.filter { $0 != path }).prefix(20))
+    }
+
+    func fileClosed(_ path: String) {
+        openFiles.removeAll { $0 == path }
+    }
+
+    func forgetFile(_ path: String) {
+        recentFiles.removeAll { $0 == path }
+    }
+
+    /// What the sidebar lists: the files that are open, then the ones opened lately.
+    var externalFiles: [String] {
+        Array((openFiles + recentFiles.filter { !openFiles.contains($0) }).prefix(12))
     }
 
     static let sidebarRange: ClosedRange<CGFloat> = 140...380

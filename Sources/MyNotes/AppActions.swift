@@ -315,7 +315,18 @@ final class AppActions: ObservableObject {
         }
     }
 
+    private static var readerVerdicts: [String: Bool] = [:]
+
+    /// True for anything that is text: code, Markdown, JSON, .env and other settings files, logs.
     static func opensInReader(_ url: URL) -> Bool {
+        if let known = readerVerdicts[url.path] { return known }
+        let verdict = looksLikeText(url)
+        if readerVerdicts.count > 500 { readerVerdicts.removeAll() }
+        readerVerdicts[url.path] = verdict
+        return verdict
+    }
+
+    private static func looksLikeText(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return true }
         if isDirectory.boolValue { return false }
