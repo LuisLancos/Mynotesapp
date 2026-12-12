@@ -861,4 +861,62 @@ final class LabelAndVaultTests: XCTestCase {
         let older = try JSONSerialization.data(withJSONObject: object)
         XCTAssertNil(try JSONDecoder().decode(Reference.self, from: older).displayWidth)
     }
+
+    func testWelcomeNoteOfAnEarlierVersionIsBroughtUpToDate() throws {
+        let first = """
+            Welcome to MyNotes
+
+            Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line is the title.
+
+            **Organise** — add topics with the + at the bottom left, and gather topics into groups. Sort or group the list by date created, topic or group with the ⇅ button.
+
+            **References** — add a website, document or folder below a note and write your comments beside each one. ⌃⌥B starts a note about the page open in your browser.
+
+            **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a month, or on a date you pick.
+
+            **Several at once** — ⌘-click or ⇧-click notes to delete, move or export them together.
+
+            **Export and import** — the gear at the bottom left exports everything as Markdown or JSON, and imports your notes from Mini Note.
+
+            **Read files** — Markdown and code files open in a reader with preview, line numbers and syntax colours.
+            """
+        let second = """
+            Welcome to MyNotes
+
+            Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line is the title.
+
+            **Organise** — the tag button above a note files it under as many topics and groups as you like, and makes new topics. The dashed circle gives it a colour. Sort or group the list with the ⇅ button.
+
+            **References** — paste a link, file or picture with ⌘V, or drop one on a note. Each gets its own box for your comments. ⌃⌥B starts a note about the page open in your browser.
+
+            **Encrypt** — the padlock above a note encrypts it with your notes password.
+
+            **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a month, or on a date you pick.
+
+            **Several at once** — ⌘-click or ⇧-click notes to delete, move or export them together.
+
+            **Export and import** — the gear at the bottom left exports everything as Markdown or JSON, and imports your notes from Mini Note.
+
+            **Read files** — Markdown and code files open in a reader with preview, line numbers and syntax colours.
+            """
+        XCTAssertTrue(WelcomeNote.isEarlierVersion(first))
+        XCTAssertTrue(WelcomeNote.isEarlierVersion(second))
+        XCTAssertFalse(WelcomeNote.isEarlierVersion(WelcomeNote.text))
+        XCTAssertTrue(ReferenceMarks.ids(in: WelcomeNote.text).isEmpty)
+
+        let store = makeStore()
+        let untouched = store.createNote(text: first)
+        let edited = store.createNote(text: first + "\n\nMy own line.")
+        let other = store.createNote(text: "Shopping")
+        let editedAt = store.note(untouched)?.updatedAt
+        XCTAssertNil(store.welcomeNoteID)
+
+        XCTAssertEqual(store.refreshWelcomeNote(), 1)
+        XCTAssertEqual(store.note(untouched)?.text, WelcomeNote.text)
+        XCTAssertEqual(store.note(untouched)?.updatedAt, editedAt, "the note keeps its place in the list")
+        XCTAssertEqual(store.note(edited)?.text, first + "\n\nMy own line.", "a welcome note you changed is yours")
+        XCTAssertEqual(store.note(other)?.text, "Shopping")
+        XCTAssertEqual(store.welcomeNoteID, untouched)
+        XCTAssertEqual(store.refreshWelcomeNote(), 0)
+    }
 }

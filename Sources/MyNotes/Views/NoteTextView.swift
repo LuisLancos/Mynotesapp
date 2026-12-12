@@ -12,8 +12,11 @@ struct CardHooks {
     /// Takes the card out of the text.
     var remove: () -> Void
     /// The card's handle is being dragged, and then let go: the card moves to the line under the pointer.
-    var dragChanged: () -> Void
-    var dragEnded: () -> Void
+    /// The point is where the pointer is, measured from the card's own top left corner.
+    var dragChanged: (CGPoint) -> Void
+    var dragEnded: (CGPoint) -> Void
+    /// The name of the card's own coordinate space, which those points are in.
+    static let space = "card"
     /// The card's text was replaced from outside, so what was typed there can no longer be undone step by step.
     var forgetUndo: () -> Void
 }
@@ -407,14 +410,10 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
     private var dropLine: NSView?
     private var draggedCard: UUID?
 
-    /// Where the pointer is during a drag: where the drag itself says, or failing that where the mouse is.
-    private var pointer: NSPoint? {
-        guard let window else { return nil }
-        if let event = NSApp.currentEvent, event.window === window,
-           event.type == .leftMouseDragged || event.type == .leftMouseUp {
-            return convert(event.locationInWindow, from: nil)
-        }
-        return convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    /// Where the pointer is in the note, given where the drag says it is over the card being dragged.
+    private func pointer(_ inCard: CGPoint, of id: UUID) -> NSPoint? {
+        guard let card = cards[id], card.superview === self else { return nil }
+        return NSPoint(x: card.frame.minX + inCard.x, y: card.frame.minY + inCard.y)
     }
 
     /// The start of the line a card dropped at this point would go in front of (the end of the text for below everything).
@@ -445,8 +444,8 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         return y + textContainerOrigin.y
     }
 
-    func cardDragChanged(_ id: UUID) {
-        guard isEditable, let point = pointer, let textContainer else { return }
+    func cardDragChanged(_ id: UUID, at inCard: CGPoint) {
+        guard isEditable, let point = pointer(inCard, of: id), let textContainer else { return }
         draggedCard = id
         cards[id]?.alphaValue = 0.4
         let line = dropLine ?? {
@@ -469,8 +468,8 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
-    func cardDragEnded(_ id: UUID) {
-        let target = draggedCard == id ? pointer.map(lineStart(forDropAt:)) : nil
+    func cardDragEnded(_ id: UUID, at inCard: CGPoint) {
+        let target = draggedCard == id ? pointer(inCard, of: id).map(lineStart(forDropAt:)) : nil
         draggedCard = nil
         dropLine?.removeFromSuperview()
         dropLine = nil
@@ -546,8 +545,8 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
             if cards[id] == nil, let makeCard {
                 let hooks = CardHooks(
                     remove: { [weak self] in self?.removeCard(id) },
-                    dragChanged: { [weak self] in self?.cardDragChanged(id) },
-                    dragEnded: { [weak self] in self?.cardDragEnded(id) },
+                    dragChanged: { [weak self] in self?.cardDragChanged(id, at: $0) },
+                    dragEnded: { [weak self] in self?.cardDragEnded(id, at: $0) },
                     forgetUndo: { [weak self] in self?.cards[id]?.forgetUndo() }
                 )
                 let host = NSHostingController(rootView: makeCard(id, hooks))

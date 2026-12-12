@@ -32,7 +32,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 | `⌘O` | Open a file |
 | `Esc` | Close the panel |
 
-Right-click the menu bar icon for export, import and settings. Drag the lines between the columns to resize them.
+Right-click the menu bar icon for export, import and settings. **MyNotes Help** in the gear menu shows the welcome note, which explains all of this inside the app. Drag the lines between the columns to resize them.
 
 ## Build and run
 

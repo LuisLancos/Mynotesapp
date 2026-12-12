@@ -690,6 +690,16 @@ final class AppActions: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Shows the welcome note, which explains the app. If it was deleted or changed, a fresh one is made.
+    func showHelp() {
+        let id = store.welcomeNoteID ?? store.createNote(text: WelcomeNote.text)
+        state.filter = .all
+        state.search = ""
+        state.activeFile = nil
+        panelController?.show()
+        DispatchQueue.main.async { [state] in state.selection = [id] }
+    }
+
     func openDataFolder() {
         NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
     }

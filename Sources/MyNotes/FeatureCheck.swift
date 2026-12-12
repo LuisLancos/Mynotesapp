@@ -367,6 +367,7 @@ enum FeatureCheck {
         }
         // The same move with the mouse: press the second card's handle, drag above the first card, let go.
         var orderBeforeDrag: [UUID] = []
+        var panelWasKeyForDrag = false
         step(0.5) {
             guard let editor, editor.cardIDs.count > 1 else { return }
             if let range = Optional((editor.string as NSString).range(of: "\u{FFFC}")), range.location != NSNotFound { editor.scrollRangeToVisible(range) }
@@ -378,12 +379,16 @@ enum FeatureCheck {
             guard let first = frames[orderBeforeDrag[0]], let second = frames[orderBeforeDrag[1]] else { return }
             let from = editor.convert(NSPoint(x: second.maxX - 18, y: second.minY + 16), to: nil)
             let to = editor.convert(NSPoint(x: second.maxX - 18, y: first.minY + 6), to: nil)
+            // A click on a panel that is not in front only brings it forward, so make sure it is.
+            if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+            panelWasKeyForDrag = panel.isKeyWindow
             drag(from: from, to: to, in: panel)
         }
         step(1.0) {
             guard let editor, orderBeforeDrag.count > 1 else { return }
             let now = editor.cardIDs
-            print("CHECK drag a card by its handle: secondIsNowFirst=\(now.first == orderBeforeDrag[1]) firstIsNowSecond=\(now.count > 1 && now[1] == orderBeforeDrag[0]) references=\(store.note(main)?.references.count ?? -1) cards=\(now.count)")
+            print("CHECK drag a card by its handle: secondIsNowFirst=\(now.first == orderBeforeDrag[1]) firstIsNowSecond=\(now.count > 1 && now[1] == orderBeforeDrag[0]) references=\(store.note(main)?.references.count ?? -1) cards=\(now.count) panelInFront=\(panelWasKeyForDrag)")
+            guard now != orderBeforeDrag else { return }
             editor.undoManager?.undo()
             print("CHECK undo the drag: orderBack=\(editor.cardIDs == orderBeforeDrag)")
             if let pictureRef, let found = editor.cardFrames[pictureRef] { editor.scrollToVisible(found.insetBy(dx: 0, dy: -20)) }
@@ -533,6 +538,26 @@ enum FeatureCheck {
         }
         step(0.8) {
             shot("f8-several-selected")
+            // Help shows the welcome note the library began with; once that is deleted, it makes a new one.
+            let before = store.notes(filter: .all).count
+            let began = store.welcomeNoteID
+            state.showFormatted = false
+            actions.showHelp()
+            print("CHECK help: startedWithWelcome=\(began != nil) madeAnother=\(store.notes(filter: .all).count != before)")
+        }
+        step(0.8) {
+            print("CHECK help shown: selectedIsWelcome=\(state.selection == Set([store.welcomeNoteID].compactMap { $0 }))")
+            shot("f13-help")
+            state.showFormatted = true
+        }
+        step(0.8) {
+            shot("f14-help-formatted")
+            state.showFormatted = false
+            if let id = store.welcomeNoteID { actions.trash([id]) }
+        }
+        step(0.5) { actions.showHelp() }
+        step(0.6) {
+            print("CHECK help after deleting it: backAgain=\(store.welcomeNoteID != nil) selected=\(state.selection.count)")
             (state.sidebarWidth, state.listWidth, state.referencesHeight) = sizes
             NSApp.terminate(nil)
         }

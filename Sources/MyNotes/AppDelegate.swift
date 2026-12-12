@@ -31,7 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         actions.panelController = panelController
         actions.documents = documents
 
-        if store.isNewLibrary { addWelcomeNote() }
+        // A new library starts with the welcome note; an older welcome note you never changed is brought up to date.
+        if store.isNewLibrary { addWelcomeNote() } else if store.refreshWelcomeNote() > 0 { store.flush() }
         store.sweep()
         // Notes that are due to disappear are checked every minute while the app runs.
         sweepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -94,26 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func addWelcomeNote() {
-        let text = """
-            Welcome to MyNotes
-
-            Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line is the title.
-
-            **Organise** — the tag button above a note files it under as many topics and groups as you like, and makes new topics. The dashed circle gives it a colour. Sort or group the list with the ⇅ button.
-
-            **References** — paste a link, file or picture with ⌘V, or drop one on a note. Each gets its own box for your comments. ⌃⌥B starts a note about the page open in your browser.
-
-            **Encrypt** — the padlock above a note encrypts it with your notes password.
-
-            **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a month, or on a date you pick.
-
-            **Several at once** — ⌘-click or ⇧-click notes to delete, move or export them together.
-
-            **Export and import** — the gear at the bottom left exports everything as Markdown or JSON, and imports your notes from Mini Note.
-
-            **Read files** — Markdown and code files open in a reader with preview, line numbers and syntax colours.
-            """
-        store.createNote(text: text)
+        store.createNote(text: WelcomeNote.text)
         store.flush()
     }
 

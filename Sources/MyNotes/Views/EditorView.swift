@@ -427,6 +427,7 @@ struct InlineReferenceCard: View {
         if let note = store.note(noteID), let reference = note.references.first(where: { $0.id == refID }) {
             // An encrypted note's links are not looked up, so nothing about them is left on disk unencrypted.
             ReferenceCard(noteID: noteID, reference: reference, readOnly: note.isTrashed, hooks: hooks, showsPreview: !note.isEncrypted)
+                .coordinateSpace(name: CardHooks.space)
         } else {
             Color.clear.frame(height: 1)
         }
@@ -709,9 +710,9 @@ struct ReferenceCard: View {
                                 if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
                             }
                             .gesture(
-                                DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                                    .onChanged { _ in hooks.dragChanged() }
-                                    .onEnded { _ in hooks.dragEnded() }
+                                DragGesture(minimumDistance: 2, coordinateSpace: .named(CardHooks.space))
+                                    .onChanged { hooks.dragChanged($0.location) }
+                                    .onEnded { hooks.dragEnded($0.location) }
                             )
                     }
                     if readable {

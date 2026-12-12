@@ -340,6 +340,7 @@ struct SidebarView: View {
                     set: { actions.setLaunchAtLogin($0) }
                 ))
                 Button("Show Notes File in Finder") { actions.openDataFolder() }
+                Button("MyNotes Help") { actions.showHelp() }
                 Divider()
                 Button("Empty Trash…") { actions.emptyTrash() }
                 Button("Quit MyNotes") { actions.quit() }
