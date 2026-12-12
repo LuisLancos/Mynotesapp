@@ -139,15 +139,15 @@ final class AppActions: ObservableObject {
     private func createPassword() -> Bool {
         var problem = ""
         while true {
-            guard let typed = ask(
-                "Set a Password for Encrypted Notes",
-                problem + "One password opens all your encrypted notes. It is not stored anywhere and cannot be recovered: if you forget it, those notes cannot be read again.",
-                fields: ["Password", "Repeat password"], secure: true, button: "Set Password"
-            ) else { return false }
+            guard let typed = PasswordPrompt(
+                title: "Set a Password for Encrypted Notes",
+                text: "One password opens all your encrypted notes. It is not stored anywhere and cannot be recovered: if you forget it, those notes cannot be read again.",
+                problem: problem, labels: ["Password", "Repeat password"], matching: [0, 1], button: "Set Password"
+            ).run() else { return false }
             if typed[0].isEmpty {
-                problem = "The password can’t be empty.\n\n"
+                problem = "The password can’t be empty."
             } else if typed[0] != typed[1] {
-                problem = "The two passwords didn’t match.\n\n"
+                problem = "The two passwords didn’t match."
             } else {
                 return store.createVault(password: typed[0])
             }
@@ -158,13 +158,12 @@ final class AppActions: ObservableObject {
     func unlockWithPrompt() -> Bool {
         var problem = ""
         while true {
-            guard let typed = ask(
-                "Unlock Encrypted Notes",
-                problem + "Enter your notes password.",
-                fields: ["Password"], secure: true, button: "Unlock"
-            ) else { return false }
+            guard let typed = PasswordPrompt(
+                title: "Unlock Encrypted Notes", text: "Enter your notes password.",
+                problem: problem, labels: ["Password"], button: "Unlock"
+            ).run() else { return false }
             if store.unlock(password: typed[0]) { return true }
-            problem = "That password isn’t right.\n\n"
+            problem = "That password isn’t right."
         }
     }
 
@@ -187,20 +186,20 @@ final class AppActions: ObservableObject {
     func changePassword() {
         var problem = ""
         while true {
-            guard let typed = ask(
-                "Change the Notes Password",
-                problem + "The new password replaces the old one for every encrypted note.",
-                fields: ["Current password", "New password", "Repeat new password"], secure: true, button: "Change Password"
-            ) else { return }
+            guard let typed = PasswordPrompt(
+                title: "Change the Notes Password",
+                text: "The new password replaces the old one for every encrypted note.",
+                problem: problem, labels: ["Current password", "New password", "Repeat new password"], matching: [1, 2], button: "Change Password"
+            ).run() else { return }
             if typed[1].isEmpty {
-                problem = "The new password can’t be empty.\n\n"
+                problem = "The new password can’t be empty."
             } else if typed[1] != typed[2] {
-                problem = "The two new passwords didn’t match.\n\n"
+                problem = "The two new passwords didn’t match."
             } else if store.changePassword(from: typed[0], to: typed[1]) {
                 inform("The password was changed")
                 return
             } else {
-                problem = "The current password isn’t right.\n\n"
+                problem = "The current password isn’t right."
             }
         }
     }

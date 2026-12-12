@@ -436,9 +436,78 @@ enum FeatureCheck {
             let newest = store.notes(filter: .all, sort: .created).first
             print("CHECK open picture: note \"\(newest?.title ?? "<none>")\" references=\(newest?.references.map(\.title) ?? []) keyboard is in \(responder(panel))")
             shot("f4-picture-note")
-            // 7. Encryption.
+        }
+        // 7. Encryption. The password is first set the way you would: through the dialog.
+        var dialogResult: Bool?
+        step(0.3) {
+            print("CHECK password dialog: starting, hasVault=\(store.hasVault) appActive=\(NSApp.isActive)")
+            // Started from the run loop, so that the later steps still run while the dialog is up.
+            RunLoop.main.perform(inModes: [.common]) { dialogResult = actions.ensureUnlocked() }
+        }
+        func press(_ text: String, _ code: UInt16 = 0, in window: NSWindow) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code) { NSApp.sendEvent(event) }
+        }
+        func write(_ text: String, in window: NSWindow) { for ch in text { press(String(ch), in: window) } }
+        func describe(_ prompt: PasswordPrompt) -> String {
+            "lengths=\(prompt.values.map(\.count)) match=\(prompt.matches.map { String($0) } ?? "nothing to compare") buttonWorks=\(prompt.ready)"
+        }
+        step(2.0) {
+            guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { print("CHECK password dialog: NOT SHOWN"); return }
+            print("CHECK password dialog: visible=\(dialog.isVisible) key=\(dialog.isKeyWindow) abovePanel=\(dialog.level.rawValue > panel.level.rawValue) fields=\(prompt.labels)")
+            // The password, Tab, then a repeat with a slip in it. Return must not accept that.
+            write("check password", in: dialog)
+            print("CHECK password dialog, first field typed: \(describe(prompt))")
+            press("\t", 48, in: dialog)
+            write("check passwrd", in: dialog)
+            print("CHECK password dialog, repeat with a slip: \(describe(prompt))")
+            press("\r", 36, in: dialog)
+        }
+        step(0.6) {
+            guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { print("CHECK password dialog: closed on a mismatch"); return }
+            print("CHECK password dialog after Return on the slip: stillOpen=true \(describe(prompt))")
+            Snapshotter.capture(dialog.contentView, to: out.appendingPathComponent("f15-password-different.png"))
+            // Return left the repeat selected, so typing it again replaces it.
+            write("check password", in: dialog)
+            print("CHECK password dialog, repeat put right: \(describe(prompt))")
+            // Show what was typed: the text stays, and typing carries on in the same field.
+            prompt.visible = true
+        }
+        step(0.6) {
+            guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { return }
+            Snapshotter.capture(dialog.contentView, to: out.appendingPathComponent("f16-password-match.png"))
+            let editing = (dialog.firstResponder as? NSTextView)?.string
+            print("CHECK password dialog, shown as text: \(describe(prompt)) cursorStillInRepeat=\(editing == prompt.values[1])")
+            press("\r", 36, in: dialog)
+        }
+        step(1.2) {
+            print("CHECK password set: result=\(dialogResult.map { String($0) } ?? "still open") hasVault=\(store.hasVault) unlocked=\(store.isUnlocked) dialogGone=\(PasswordPrompt.current == nil)")
+            // Lock, then unlock through the dialog: first a wrong password, then the right one.
+            store.lock()
+            dialogResult = nil
+            RunLoop.main.perform(inModes: [.common]) { dialogResult = actions.unlockWithPrompt() }
+        }
+        step(2.0) {
+            guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { print("CHECK unlock dialog: NOT SHOWN"); return }
+            write("not the password", in: dialog)
+            press("\r", 36, in: dialog)
+        }
+        step(1.5) {
+            guard let prompt = PasswordPrompt.current, let dialog = prompt.window else { print("CHECK unlock dialog: gone after a wrong password, unlocked=\(store.isUnlocked)"); return }
+            print("CHECK unlock dialog after a wrong password: unlocked=\(store.isUnlocked) says=\"\(prompt.problem)\" fieldsEmpty=\(prompt.values.allSatisfy(\.isEmpty))")
+            Snapshotter.capture(dialog.contentView, to: out.appendingPathComponent("f17-unlock-wrong.png"))
+            write("check password", in: dialog)
+            press("\r", 36, in: dialog)
+        }
+        step(1.5) {
+            print("CHECK unlock dialog with the right password: result=\(dialogResult.map { String($0) } ?? "still open") unlocked=\(store.isUnlocked) dialogGone=\(PasswordPrompt.current == nil)")
+            PasswordPrompt.current?.finish(accept: false)
+        }
+        step(0.5) {
             let start = Date()
-            let made = store.createVault(password: "check password")
+            let made = store.hasVault ? store.isUnlocked : store.createVault(password: "check password")
             let seconds = Date().timeIntervalSince(start)
             let count = store.encrypt([main])
             store.flush()
