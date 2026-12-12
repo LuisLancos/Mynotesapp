@@ -974,4 +974,42 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertNil(hidden.note(secret)?.lockedTitle)
         XCTAssertEqual(hidden.note(secret)?.title, "Savings account")
     }
+
+    func testALockedNoteCannotBeDeletedUntilItIsUnlocked() throws {
+        let store = makeStore()
+        let secret = store.createNote(text: "Bank details\nsort code 12-34-56")
+        let plain = store.createNote(text: "Shopping list")
+        XCTAssertTrue(store.createVault(password: "correct horse"))
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        store.lock()
+        XCTAssertTrue(store.hasLockedNotes(among: [secret, plain]))
+        XCTAssertFalse(store.hasLockedNotes(among: [plain]))
+
+        // Locked: no way to the Trash, out of the library, or onto a timer.
+        store.trash([secret, plain])
+        XCTAssertEqual(store.note(secret)?.isTrashed, false, "a locked note is not moved to the Trash")
+        XCTAssertEqual(store.note(plain)?.isTrashed, true, "the ordinary note beside it is")
+        store.deletePermanently([secret])
+        XCTAssertNotNil(store.note(secret), "a locked note is not deleted")
+        store.setExpiry([secret], store.now().addingTimeInterval(-60))
+        XCTAssertNil(store.note(secret)?.expiresAt, "a locked note cannot be set to disappear")
+        store.sweep()
+        XCTAssertNotNil(store.note(secret))
+
+        // Unlocked: it can be trashed. Locked again in the Trash, it cannot be deleted for good.
+        XCTAssertTrue(store.unlock(password: "correct horse"))
+        XCTAssertFalse(store.hasLockedNotes(among: [secret]))
+        store.trash([secret])
+        XCTAssertEqual(store.note(secret)?.isTrashed, true)
+        store.lock()
+        store.emptyTrash()
+        XCTAssertNotNil(store.note(secret), "emptying the Trash keeps a locked note")
+        XCTAssertNil(store.note(plain), "and deletes the rest")
+        store.restore([secret])
+        XCTAssertEqual(store.note(secret)?.isTrashed, false, "a locked note can be taken back out of the Trash")
+
+        XCTAssertTrue(store.unlock(password: "correct horse"))
+        store.deletePermanently([secret])
+        XCTAssertNil(store.note(secret))
+    }
 }

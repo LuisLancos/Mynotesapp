@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MyNotesCore
 import ServiceManagement
 import UniformTypeIdentifiers
@@ -11,9 +12,16 @@ final class AppActions: ObservableObject {
     weak var panelController: PanelController?
     weak var documents: OpenFiles?
 
+    private var leavingNote: AnyCancellable?
+
     init(store: NotesStore, state: AppState) {
         self.store = store
         self.state = state
+        // Moving to another note, or to a file, locks the encrypted notes again.
+        leavingNote = state.$selection.removeDuplicates().map { _ in () }
+            .merge(with: state.$activeFile.removeDuplicates().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.lockUnlessReading() }
     }
 
     // MARK: Alerts
@@ -67,8 +75,10 @@ final class AppActions: ObservableObject {
     }
 
     func trash(_ ids: Set<UUID>) {
+        guard unlocked(for: ids, to: "move an encrypted note to the Trash") else { return }
         store.trash(ids)
         state.selection.subtract(ids)
+        lockUnlessReading()
     }
 
     func restore(_ ids: Set<UUID>) {
@@ -78,6 +88,8 @@ final class AppActions: ObservableObject {
 
     func deleteForever(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
+        guard unlocked(for: ids, to: "delete an encrypted note") else { return }
+        defer { lockUnlessReading() }
         let what = ids.count == 1 ? "this note" : "these \(ids.count) notes"
         guard confirm("Delete \(what) forever?", "This cannot be undone.", button: "Delete", destructive: true) else { return }
         store.deletePermanently(ids)
@@ -87,13 +99,21 @@ final class AppActions: ObservableObject {
     func emptyTrash() {
         let count = store.counts().trash
         guard count > 0 else { return }
+        guard unlocked(for: Set(store.notes(filter: .trash).map(\.id)), to: "delete the encrypted notes in the Trash") else { return }
+        defer { lockUnlessReading() }
         guard confirm("Empty the Trash?", "\(count) note\(count == 1 ? "" : "s") will be deleted forever. This cannot be undone.", button: "Empty Trash", destructive: true) else { return }
         store.emptyTrash()
         state.selection = []
     }
 
     func setExpiry(_ ids: Set<UUID>, preset: ExpiryPreset) {
-        store.setExpiry(ids, preset.date(from: store.now(), calendar: store.calendar))
+        setExpiry(ids, preset.date(from: store.now(), calendar: store.calendar))
+    }
+
+    func setExpiry(_ ids: Set<UUID>, _ date: Date) {
+        guard unlocked(for: ids, to: "make an encrypted note disappear") else { return }
+        store.setExpiry(ids, date)
+        lockUnlessReading()
     }
 
     // MARK: Asking for text
@@ -154,11 +174,11 @@ final class AppActions: ObservableObject {
     }
 
     @discardableResult
-    func unlockWithPrompt() -> Bool {
+    func unlockWithPrompt(_ text: String = "Enter your notes password.") -> Bool {
         var problem = ""
         while true {
             guard let typed = PasswordPrompt(
-                title: "Unlock Encrypted Notes", text: "Enter your notes password.",
+                title: "Unlock Encrypted Notes", text: text,
                 problem: problem, labels: ["Password"], button: "Unlock"
             ).run() else { return false }
             if store.unlock(password: typed[0]) { return true }
@@ -169,6 +189,7 @@ final class AppActions: ObservableObject {
     func encrypt(_ ids: Set<UUID>) {
         guard ensureUnlocked() else { return }
         store.encrypt(ids)
+        lockUnlessReading()
     }
 
     func removeEncryption(_ ids: Set<UUID>) {
@@ -178,8 +199,9 @@ final class AppActions: ObservableObject {
             count == 1 ? "Remove encryption from this note?" : "Remove encryption from \(count) notes?",
             "The text will be stored as ordinary readable text again.",
             button: "Remove Encryption"
-        ) else { return }
+        ) else { lockUnlessReading(); return }
         store.removeEncryption(ids)
+        lockUnlessReading()
     }
 
     func changePassword() {
@@ -201,6 +223,20 @@ final class AppActions: ObservableObject {
                 problem = "The current password isn’t right."
             }
         }
+    }
+
+    /// Deleting a locked encrypted note needs the password first, so it cannot be thrown away by
+    /// someone who cannot read it. False when the password was not given.
+    private func unlocked(for ids: Set<UUID>, to purpose: String) -> Bool {
+        guard store.hasLockedNotes(among: ids) else { return true }
+        return unlockWithPrompt("Enter your notes password to \(purpose).")
+    }
+
+    /// Locks the encrypted notes unless one of them is the note on show.
+    func lockUnlessReading() {
+        guard store.isUnlocked else { return }
+        let reading = state.activeFile == nil && store.notes(withIDs: state.selection).contains(where: \.isEncrypted)
+        if !reading { store.lock() }
     }
 
     /// Encrypted notes lock as soon as the panel is closed: opening one again asks for the password.

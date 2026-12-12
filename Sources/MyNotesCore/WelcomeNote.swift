@@ -36,7 +36,7 @@ public enum WelcomeNote {
 
         ## Private and temporary notes
 
-        - **Encrypt** — the padlock encrypts a note with your notes password. Encrypted notes lock as soon as this panel closes, and ask for the password when you next open one. A locked note still shows its title, topics and groups; the gear menu can hide the titles. The password is not stored anywhere, so a forgotten one cannot be recovered.
+        - **Encrypt** — the padlock encrypts a note with your notes password. An encrypted note locks as soon as you move to another note or this panel closes, and asks for the password when you next open it. A locked note still shows its title, topics and groups; the gear menu can hide the titles. Deleting an encrypted note asks for the password too. The password is not stored anywhere, so a forgotten one cannot be recovered.
         - **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a week, a month, or on a date you pick.
         - **Trash** — a deleted note waits in the Trash for 30 days.
 
@@ -64,6 +64,7 @@ public enum WelcomeNote {
         "20038b90d65addf753838d815105913e1a3705c8d2fc29845f31168eca109a25",
         "28bd18c3bc2225f86ac599e5c0152976520841d97f46814e51de28f9e2e4d08a",
         "5f47bb586c80a20583334b2d553a7620b6547e47246cd3e44d998d8ecf795f87",
+        "6cc1cc2527b9d622752c06610642db5fe3491a43003f840102f4fa1142ba76de",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

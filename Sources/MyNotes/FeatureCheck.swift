@@ -236,6 +236,48 @@ enum FeatureCheck {
         }
         step(0.8) {
             Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("p5-locked-title-hidden.png"))
+            store.setShowsLockedTitles(true)
+            // An unlocked encrypted note stays open while it is the note on show.
+            if let second { state.selection = [second] }
+            _ = store.unlock(password: "check password")
+        }
+        step(0.8) {
+            let open = store.isUnlocked
+            if let first { state.selection = [first] }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                print("CHECK reading an encrypted note: staysOpen=\(open) openOnAnotherEncryptedNote=\(store.isUnlocked)")
+                state.selection = store.welcomeNoteID.map { [$0] } ?? []
+            }
+        }
+        step(1.2) {
+            print("CHECK leave the encrypted note: lockedAtOnce=\(!store.isUnlocked) textGoneFromMemory=\(second.flatMap { store.note($0)?.text.isEmpty } ?? false)")
+            // A locked note cannot be deleted: the Trash button asks for the password. Cancel first.
+            guard let second else { return }
+            state.selection = [second]
+            RunLoop.main.perform(inModes: [.common]) { actions.trash([second]) }
+        }
+        step(1.5) {
+            guard let (prompt, window) = dialog() else { print("CHECK delete while locked: NO PASSWORD DIALOG, trashed=\(second.flatMap { store.note($0)?.isTrashed } ?? false)"); return }
+            Snapshotter.capture(window.contentView, to: out.appendingPathComponent("p6-password-to-delete.png"))
+            if let spot = prompt.cancelButtonCentre { click(spot, in: window) }
+        }
+        step(1.2) {
+            guard let second else { return }
+            store.deletePermanently([second])
+            print("CHECK delete while locked, cancelled: dialogClosed=\(PasswordPrompt.current == nil) trashed=\(store.note(second)?.isTrashed ?? true) stillThere=\(store.note(second) != nil) stillLocked=\(!store.isUnlocked)")
+            PasswordPrompt.current?.finish(accept: false)
+            RunLoop.main.perform(inModes: [.common]) { actions.trash([second]) }
+        }
+        step(1.5) {
+            guard let (prompt, window) = dialog() else { print("CHECK delete with the password: NO PASSWORD DIALOG"); return }
+            write("check password", in: window)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if let spot = prompt.acceptButtonCentre { click(spot, in: window) }
+            }
+        }
+        step(2.0) {
+            print("CHECK delete with the password: dialogClosed=\(PasswordPrompt.current == nil) trashed=\(second.flatMap { store.note($0)?.isTrashed } ?? false) lockedAgain=\(!store.isUnlocked)")
+            PasswordPrompt.current?.finish(accept: false)
         }
         step(0.5) { NSApp.terminate(nil) }
         runInTurn(steps)

@@ -274,7 +274,7 @@ struct EditorView: View {
                         Spacer()
                         Button("Cancel") { showDatePopover = false }
                         Button("Set") {
-                            store.setExpiry(ids, customDate)
+                            actions.setExpiry(ids, customDate)
                             showDatePopover = false
                         }
                         .keyboardShortcut(.defaultAction)

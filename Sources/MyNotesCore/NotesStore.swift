@@ -318,8 +318,12 @@ public final class NotesStore: ObservableObject {
     }
 
     /// Makes the notes disappear at `date`, or keeps them for good when `date` is nil.
+    /// A locked encrypted note cannot be set to disappear: that would delete it unread.
     public func setExpiry(_ ids: Set<UUID>, _ date: Date?) {
-        updateNotes(ids) { $0.expiresAt = date }
+        updateNotes(ids) { note in
+            if date != nil, note.isConcealed { return }
+            note.expiresAt = date
+        }
     }
 
     /// Removes a note that has no text and no references. Returns true if it was removed.
@@ -333,9 +337,15 @@ public final class NotesStore: ObservableObject {
 
     // MARK: Trash
 
+    /// True when any of the notes is encrypted and locked. Those cannot be deleted until they are unlocked.
+    public func hasLockedNotes(among ids: Set<UUID>) -> Bool {
+        library.notes.contains { ids.contains($0.id) && $0.isConcealed }
+    }
+
+    /// Moves the notes to the Trash. A locked encrypted note stays where it is: deleting it needs the password.
     public func trash(_ ids: Set<UUID>) {
         let t = now()
-        updateNotes(ids) { if $0.deletedAt == nil { $0.deletedAt = t } }
+        updateNotes(ids) { if $0.deletedAt == nil, !$0.isConcealed { $0.deletedAt = t } }
     }
 
     public func restore(_ ids: Set<UUID>) {
@@ -347,9 +357,10 @@ public final class NotesStore: ObservableObject {
         }
     }
 
+    /// Deletes the notes for good. A locked encrypted note is kept: deleting it needs the password.
     public func deletePermanently(_ ids: Set<UUID>) {
         let before = library.notes.count
-        library.notes.removeAll { ids.contains($0.id) }
+        library.notes.removeAll { ids.contains($0.id) && !$0.isConcealed }
         if library.notes.count != before { scheduleSave() }
     }
 
