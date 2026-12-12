@@ -218,14 +218,27 @@ enum FeatureCheck {
         }
         step(1.0) {
             print("CHECK reopen: stillLocked=\(!store.isUnlocked) panelVisible=\(panel.isVisible)")
+            // A locked note keeps its title, and can still be filed under a topic.
+            if let second {
+                let topic = actions.topicID(named: "Private")
+                store.assignTopic(topic, to: [second])
+                state.selection = [second]
+                print("CHECK locked note: title=\"\(store.note(second)?.title ?? "-")\" text=\"\(store.note(second)?.text ?? "-")\" filedWhileLocked=\(store.notes(filter: .topic(topic)).map(\.id) == [second]) foundByTitle=\(store.notes(filter: .all, search: "another").map(\.id).contains(second)) foundByBody=\(!store.notes(filter: .all, search: "secret").isEmpty)")
+            }
+        }
+        step(1.0) {
             Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("p4-locked-after-reopen.png"))
+            let saved = (try? String(contentsOf: store.fileURL, encoding: .utf8)) ?? ""
+            print("CHECK on disk: titleKept=\(saved.contains("Another note")) bodyLeaks=\(saved.contains("secret text"))")
+            store.setShowsLockedTitles(false)
+            let after = (try? String(contentsOf: store.fileURL, encoding: .utf8)) ?? ""
+            print("CHECK titles hidden: title=\"\(second.flatMap { store.note($0)?.title } ?? "-")\" titleOnDisk=\(after.contains("Another note"))")
+        }
+        step(0.8) {
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("p5-locked-title-hidden.png"))
         }
         step(0.5) { NSApp.terminate(nil) }
-        var when = DispatchTime.now()
-        for item in steps {
-            when = when + item.delay
-            DispatchQueue.main.asyncAfter(deadline: when, execute: item.run)
-        }
+        runInTurn(steps)
     }
 
     static func run(out: URL, panelController: PanelController, documents: OpenFiles, state: AppState, store: NotesStore, actions: AppActions) {
@@ -774,10 +787,16 @@ enum FeatureCheck {
             NSApp.terminate(nil)
         }
 
-        var when = DispatchTime.now()
-        for s in steps {
-            when = when + s.delay
-            DispatchQueue.main.asyncAfter(deadline: when) { s.run() }
+        runInTurn(steps)
+    }
+
+    /// Runs each step its delay after the one before has finished, so a step that took long
+    /// cannot make the next ones run on its heels, ahead of what the app had queued meanwhile.
+    private static func runInTurn(_ steps: [(delay: TimeInterval, run: () -> Void)], from index: Int = 0) {
+        guard index < steps.count else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + steps[index].delay) {
+            steps[index].run()
+            runInTurn(steps, from: index + 1)
         }
     }
 }

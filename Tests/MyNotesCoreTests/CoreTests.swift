@@ -756,22 +756,26 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertEqual(store.encrypt([secret]), 1)
         XCTAssertEqual(store.note(secret)?.title, "Bank details", "still readable while unlocked")
 
+        // The title is kept readable so the note can be told apart while locked. Nothing else is.
         for url in [file, backup] {
             let saved = try String(contentsOf: url, encoding: .utf8)
-            for leak in ["Bank details", "12-34-56", "bank.example", "blue fob", "correct horse"] {
+            for leak in ["12-34-56", "sort code", "bank.example", "Portal", "blue fob", "correct horse"] {
                 XCTAssertFalse(saved.contains(leak), "\(leak) leaked into \(url.lastPathComponent)")
             }
+            XCTAssertTrue(saved.contains("Bank details"))
             XCTAssertTrue(saved.contains("Shopping list"))
         }
 
         let reloaded = makeStore()
         XCTAssertFalse(reloaded.isUnlocked)
         XCTAssertTrue(reloaded.hasVault)
-        XCTAssertEqual(reloaded.note(secret)?.title, "Encrypted note")
+        XCTAssertEqual(reloaded.note(secret)?.title, "Bank details", "a locked note shows its title")
+        XCTAssertEqual(reloaded.note(secret)?.preview, "", "but nothing of what follows")
         XCTAssertEqual(reloaded.note(secret)?.text, "")
         XCTAssertEqual(reloaded.note(secret)?.references, [])
         XCTAssertEqual(reloaded.notes(filter: .encrypted).map(\.id), [secret])
-        XCTAssertTrue(reloaded.notes(filter: .all, search: "bank").isEmpty, "locked notes are not searchable")
+        XCTAssertEqual(reloaded.notes(filter: .all, search: "bank").map(\.id), [secret], "a locked note is found by its title")
+        XCTAssertTrue(reloaded.notes(filter: .all, search: "sort code").isEmpty, "and not by what is inside")
         XCTAssertFalse(reloaded.discardIfEmpty(secret), "a locked note looks empty but must never be thrown away")
         reloaded.setText(secret, "overwritten while locked")
         XCTAssertEqual(reloaded.note(secret)?.text, "", "a locked note cannot be changed")
@@ -828,15 +832,15 @@ final class LabelAndVaultTests: XCTestCase {
 
     func testAJSONBackupKeepsEncryptedNotesEncryptedAndOpenable() throws {
         let store = makeStore()
-        let id = store.createNote(text: "Vault contents")
+        let id = store.createNote(text: "Vault\nwhat is inside it")
         store.createVault(password: "pw")
         store.encrypt([id])
         let data = try Exporter(library: store.library).json([store.note(id)!])
-        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Vault contents"))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("what is inside it"))
         let decoded = try LibraryCoding.decode(data)
         let key = try XCTUnwrap(decoded.vault.flatMap { NoteVault.open($0, password: "pw") })
         let sealed = try XCTUnwrap(decoded.notes.first?.sealed)
-        XCTAssertEqual(try NoteVault.unseal(sealed, key: key).text, "Vault contents")
+        XCTAssertEqual(try NoteVault.unseal(sealed, key: key).text, "Vault\nwhat is inside it")
     }
 
     // MARK: Pasted addresses
@@ -918,5 +922,56 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertEqual(store.note(other)?.text, "Shopping")
         XCTAssertEqual(store.welcomeNoteID, untouched)
         XCTAssertEqual(store.refreshWelcomeNote(), 0)
+    }
+
+    func testTitlesOfLockedNotesCanBeHiddenAndComeBack() throws {
+        let store = makeStore()
+        let secret = store.createNote(text: "# Bank details\nsort code 12-34-56")
+        let topic = store.addTopic(name: "Money")
+        store.assignTopic(topic, to: [secret])
+        XCTAssertTrue(store.createVault(password: "correct horse"))
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        let backup = dir.appendingPathComponent("notes.backup.json")
+        try? FileManager.default.removeItem(at: backup)
+        try FileManager.default.copyItem(at: file, to: backup)
+
+        // Editing the title while unlocked changes the title that is kept.
+        store.setText(secret, "Savings account\nsort code 12-34-56")
+        store.lock()
+        XCTAssertEqual(store.note(secret)?.title, "Savings account")
+        XCTAssertEqual(store.notes(filter: .topic(topic)).map(\.id), [secret], "a locked note stays under its topic")
+        let later = store.addTopic(name: "Paperwork")
+        store.assignTopic(later, to: [secret])
+        XCTAssertEqual(store.notes(filter: .topic(later)).map(\.id), [secret], "a locked note can be filed under another topic")
+        XCTAssertEqual(store.notes(filter: .all, search: "money").map(\.id), [secret], "and is found by its topic")
+
+        // Hidden: the title goes from the notes file and from the copy kept beside it, even while locked.
+        store.setShowsLockedTitles(false)
+        XCTAssertEqual(store.note(secret)?.title, "Encrypted note")
+        for url in [file, backup] {
+            let saved = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(saved.contains("Savings account"), "the title is still in \(url.lastPathComponent)")
+            XCTAssertFalse(saved.contains("Bank details"))
+        }
+        let hidden = makeStore()
+        XCTAssertEqual(hidden.note(secret)?.title, "Encrypted note")
+        XCTAssertTrue(hidden.notes(filter: .all, search: "savings").isEmpty)
+        XCTAssertTrue(hidden.unlock(password: "correct horse"))
+        hidden.setText(secret, "Savings account\nnew sort code")
+        hidden.lock()
+        XCTAssertEqual(hidden.note(secret)?.title, "Encrypted note", "edits do not bring the title back while it is hidden")
+
+        // Shown again: the title is kept from the next unlock on.
+        hidden.setShowsLockedTitles(true)
+        XCTAssertEqual(hidden.note(secret)?.title, "Encrypted note", "it cannot be read until the notes are unlocked")
+        XCTAssertTrue(hidden.unlock(password: "correct horse"))
+        hidden.lock()
+        XCTAssertEqual(hidden.note(secret)?.title, "Savings account")
+
+        // Removing the encryption leaves no separate title behind.
+        XCTAssertTrue(hidden.unlock(password: "correct horse"))
+        XCTAssertEqual(hidden.removeEncryption([secret]), 1)
+        XCTAssertNil(hidden.note(secret)?.lockedTitle)
+        XCTAssertEqual(hidden.note(secret)?.title, "Savings account")
     }
 }

@@ -78,6 +78,9 @@ public struct Note: Identifiable, Codable, Hashable {
     public var references: [Reference]
     /// For an encrypted note: its text and references, encrypted. On disk the readable fields stay empty.
     public var sealed: Data?
+    /// For an encrypted note: its title, kept readable so the note can be told apart while locked.
+    /// Nil when titles of locked notes are not to be kept (see `LibrarySettings.showsLockedTitles`).
+    public var lockedTitle: String?
     /// True while an encrypted note has been unlocked and its contents are readable in memory. Never saved.
     public var isOpen = false
     /// When set, the note disappears at this moment.
@@ -139,10 +142,11 @@ public struct Note: Identifiable, Codable, Hashable {
         deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
         sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID)
         sealed = try c.decodeIfPresent(Data.self, forKey: .sealed)
+        lockedTitle = sealed == nil ? nil : try c.decodeIfPresent(String.self, forKey: .lockedTitle)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, createdAt, updatedAt, starred, vip, topicID, topicIDs, groupIDs, color, references, expiresAt, deletedAt, sourceID, sealed
+        case id, text, createdAt, updatedAt, starred, vip, topicID, topicIDs, groupIDs, color, references, expiresAt, deletedAt, sourceID, sealed, lockedTitle
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -162,6 +166,7 @@ public struct Note: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(deletedAt, forKey: .deletedAt)
         try c.encodeIfPresent(sourceID, forKey: .sourceID)
         try c.encodeIfPresent(sealed, forKey: .sealed)
+        if sealed != nil { try c.encodeIfPresent(lockedTitle, forKey: .lockedTitle) }
     }
 
     /// The first topic, for places that show or use only one.
@@ -178,7 +183,7 @@ public struct Note: Identifiable, Codable, Hashable {
     }
 
     public var title: String {
-        if isConcealed { return "Encrypted note" }
+        if isConcealed { return lockedTitle ?? "Encrypted note" }
         guard let first = nonEmptyLines.first else {
             return references.first?.title.isEmpty == false ? references[0].title : "New Note"
         }
@@ -252,16 +257,21 @@ public enum ExpiredAction: String, Codable, CaseIterable {
 public struct LibrarySettings: Codable, Equatable {
     public var expiredAction: ExpiredAction
     public var trashRetentionDays: Int
+    /// Whether an encrypted note keeps its title readable, so it shows in the list while locked.
+    /// The title is then stored without encryption; the rest of the note never is.
+    public var showsLockedTitles: Bool
 
-    public init(expiredAction: ExpiredAction = .trash, trashRetentionDays: Int = 30) {
+    public init(expiredAction: ExpiredAction = .trash, trashRetentionDays: Int = 30, showsLockedTitles: Bool = true) {
         self.expiredAction = expiredAction
         self.trashRetentionDays = trashRetentionDays
+        self.showsLockedTitles = showsLockedTitles
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         expiredAction = try c.decodeIfPresent(ExpiredAction.self, forKey: .expiredAction) ?? .trash
         trashRetentionDays = try c.decodeIfPresent(Int.self, forKey: .trashRetentionDays) ?? 30
+        showsLockedTitles = try c.decodeIfPresent(Bool.self, forKey: .showsLockedTitles) ?? true
     }
 }
 

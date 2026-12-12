@@ -314,6 +314,12 @@ struct SidebarView: View {
                     }
                     if store.hasVault {
                         Button("Change Password…") { actions.changePassword() }
+                        Divider()
+                        // On: a locked note shows its title, which is then stored without encryption.
+                        Toggle("Show Titles of Locked Notes", isOn: Binding(
+                            get: { store.library.settings.showsLockedTitles },
+                            set: { store.setShowsLockedTitles($0) }
+                        ))
                     }
                 }
                 Menu("Export All Notes") {

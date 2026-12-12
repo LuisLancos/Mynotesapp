@@ -510,12 +510,18 @@ public final class NotesStore: ObservableObject {
     public var hasVault: Bool { library.vault != nil }
 
     /// Keeps an encrypted note's ciphertext in step with its contents, and refuses changes while it is locked.
+    /// The title an open encrypted note keeps readable for when it is locked, if titles are kept at all.
+    private func titleToKeep(of note: Note) -> String? {
+        library.settings.showsLockedTitles ? note.title : nil
+    }
+
     private func settle(_ note: inout Note, from before: Note) {
         guard note.sealed != nil, before.sealed != nil else { return }
         guard note.text != before.text || note.references != before.references else { return }
         if note.isOpen, let key = vaultKey,
            let sealed = try? NoteVault.seal(text: note.text, references: note.references, key: key) {
             note.sealed = sealed
+            note.lockedTitle = titleToKeep(of: note)
         } else {
             note.text = before.text
             note.references = before.references
@@ -550,6 +556,7 @@ public final class NotesStore: ObservableObject {
         guard let record = library.vault, let key = NoteVault.open(record, password: password) else { return false }
         vaultKey = key
         var notes = library.notes
+        var titlesChanged = false
         for i in notes.indices {
             guard let sealed = notes[i].sealed, !notes[i].isOpen,
                   let content = try? NoteVault.unseal(sealed, key: key)
@@ -557,9 +564,16 @@ public final class NotesStore: ObservableObject {
             notes[i].text = content.text
             notes[i].references = content.references
             notes[i].isOpen = true
+            // A note encrypted before titles were kept gets its title now.
+            let title = titleToKeep(of: notes[i])
+            if notes[i].lockedTitle != title {
+                notes[i].lockedTitle = title
+                titlesChanged = true
+            }
         }
         library.notes = notes
         isUnlocked = true
+        if titlesChanged { scheduleSave() }
         return true
     }
 
@@ -588,6 +602,7 @@ public final class NotesStore: ObservableObject {
             guard let sealed = try? NoteVault.seal(text: notes[i].text, references: notes[i].references, key: key) else { continue }
             notes[i].sealed = sealed
             notes[i].isOpen = true
+            notes[i].lockedTitle = titleToKeep(of: notes[i])
             count += 1
         }
         guard count > 0 else { return 0 }
@@ -604,6 +619,7 @@ public final class NotesStore: ObservableObject {
         var count = 0
         for i in notes.indices where ids.contains(notes[i].id) && notes[i].sealed != nil && notes[i].isOpen {
             notes[i].sealed = nil
+            notes[i].lockedTitle = nil
             notes[i].isOpen = false
             count += 1
         }
@@ -626,6 +642,24 @@ public final class NotesStore: ObservableObject {
     }
 
     // MARK: Settings
+
+    /// Chooses whether encrypted notes keep their titles readable while locked. Turning it off removes
+    /// the titles kept so far; turning it on keeps them from the next time the notes are unlocked.
+    public func setShowsLockedTitles(_ shows: Bool) {
+        guard library.settings.showsLockedTitles != shows else { return }
+        library.settings.showsLockedTitles = shows
+        var notes = library.notes
+        for i in notes.indices where notes[i].sealed != nil {
+            if !shows {
+                notes[i].lockedTitle = nil
+            } else if notes[i].isOpen {
+                notes[i].lockedTitle = notes[i].title
+            }
+        }
+        library.notes = notes
+        // The copy kept from the last clean load must not keep titles that were just removed.
+        refreshBackup()
+    }
 
     public func setExpiredAction(_ action: ExpiredAction) {
         guard library.settings.expiredAction != action else { return }
@@ -699,7 +733,8 @@ public final class NotesStore: ObservableObject {
 
     private func matchesSearch(_ note: Note, tokens: [String], topicNames: [UUID: String]) -> Bool {
         guard !tokens.isEmpty else { return true }
-        var haystack = note.plainText
+        // A locked note can be found by its title, when it keeps one, and by its topics and groups.
+        var haystack = note.isConcealed ? (note.lockedTitle ?? "") : note.plainText
         for ref in note.references {
             haystack += "\n\(ref.title)\n\(ref.location)\n\(ref.comment)"
         }

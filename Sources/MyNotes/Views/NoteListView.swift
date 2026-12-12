@@ -24,6 +24,7 @@ struct NoteListView: View {
             if notes.isEmpty {
                 emptyState
             } else {
+                ScrollViewReader { proxy in
                 List(selection: $state.selection) {
                     ForEach(sections) { section in
                         if state.grouping == .none {
@@ -45,6 +46,11 @@ struct NoteListView: View {
                     let ids = state.selection
                     if case .trash = state.filter { actions.deleteForever(ids) } else { actions.trash(ids) }
                 }
+                // The note being worked on stays in sight: a new note, or one that moved when it changed,
+                // would otherwise sit just above the rows on show.
+                .onChange(of: state.selection) { reveal(proxy) }
+                .onChange(of: notes.first?.id) { reveal(proxy) }
+                }
             }
             Divider()
             footer(count: notes.count)
@@ -52,6 +58,11 @@ struct NoteListView: View {
         .onChange(of: state.focusSearchToken) {
             searchFocused = true
         }
+    }
+
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard state.selection.count == 1, let id = state.selection.first else { return }
+        DispatchQueue.main.async { proxy.scrollTo(id) }
     }
 
     private func rows(_ notes: [Note], topicNames: [UUID: String], now: Date, showTopic: Bool) -> some View {

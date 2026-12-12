@@ -23,7 +23,14 @@ struct EditorView: View {
     var body: some View {
         if let note = store.note(noteID) {
             if note.isConcealed {
-                LockedNoteView(note: note)
+                // A locked note can still be starred, filed under topics and groups, coloured and deleted.
+                VStack(spacing: 0) {
+                    if !note.isTrashed {
+                        toolbar(note)
+                        Divider()
+                    }
+                    LockedNoteView(note: note)
+                }
             } else {
                 editor(note)
             }
@@ -294,7 +301,11 @@ struct EditorView: View {
 
             if note.isEncrypted {
                 Menu {
-                    Button("Lock All Encrypted Notes Now") { store.lock() }
+                    if note.isConcealed {
+                        Button("Unlock…") { actions.unlockWithPrompt() }
+                    } else {
+                        Button("Lock All Encrypted Notes Now") { store.lock() }
+                    }
                     Button("Remove Encryption…") { actions.removeEncryption(ids) }
                 } label: {
                     Image(systemName: "lock.fill")
@@ -313,15 +324,18 @@ struct EditorView: View {
                 .help("Encrypt this note with your notes password")
             }
 
-            Menu {
-                items.exportItems
-            } label: {
-                Image(systemName: "square.and.arrow.up")
+            // A locked note has nothing readable to export.
+            if !note.isConcealed {
+                Menu {
+                    items.exportItems
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Save this note as a file, or export it")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Save this note as a file, or export it")
 
             Button {
                 actions.trash(ids)
@@ -798,8 +812,18 @@ struct LockedNoteView: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 40, weight: .light))
                 .foregroundStyle(.secondary)
-            Text("This note is encrypted")
-                .font(.title3)
+            if let title = note.lockedTitle, !title.isEmpty {
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .frame(maxWidth: 420)
+                Text("This note is encrypted")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("This note is encrypted")
+                    .font(.title3)
+            }
             Text("Enter your notes password to read it. All your encrypted notes unlock together.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
