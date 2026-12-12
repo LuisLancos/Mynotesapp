@@ -202,6 +202,12 @@ struct NoteRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if note.vip, !note.isTrashed {
+                        Image(systemName: "crown.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .help("VIP: always at the top")
+                    }
                     if let color = note.color {
                         Circle().fill(color.color).frame(width: 9, height: 9)
                     }

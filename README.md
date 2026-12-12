@@ -10,6 +10,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 - **Pointers to files and folders** — a reference to a file keeps working after the file is renamed or moved on the same disk.
 - **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code and quotes, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
 - **Encrypted notes** — the padlock encrypts a note with your notes password (AES-256-GCM, key derived with PBKDF2). Encrypted notes lock again when the Mac sleeps or the screen locks, and ten minutes after the panel closes. The password is not stored and cannot be recovered.
+- **VIP notes** — the crown keeps a note at the top of the list, whatever the sort order or grouping.
 - **Disappearing notes** — a note can vanish after an hour, a day, a week, a month, three months, a year, or on a date you pick.
 - **Several at once** — `⌘`-click or `⇧`-click notes to delete, file, colour, star, export or set them to disappear together.
 - **Export** — everything, or just the selected notes, as Markdown files in folders, one Markdown file, or a JSON backup. A single note can also be saved as a file with any name, such as `notes.md` or `.env`.

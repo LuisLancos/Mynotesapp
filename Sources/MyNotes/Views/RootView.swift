@@ -212,6 +212,11 @@ struct BulkView: View {
 
                 HStack(spacing: 10) {
                     Button {
+                        store.setVIP(ids, !notes.allSatisfy(\.vip))
+                    } label: {
+                        Label(notes.allSatisfy(\.vip) ? "Remove VIP" : "Make VIP", systemImage: "crown")
+                    }
+                    Button {
                         store.setStarred(ids, !notes.allSatisfy(\.starred))
                     } label: {
                         Label(notes.allSatisfy(\.starred) ? "Remove Stars" : "Star All", systemImage: "star")
@@ -326,6 +331,8 @@ struct NoteMenuItems {
             Button("Delete Forever…", role: .destructive) { actions.deleteForever(ids) }
         } else {
             let allStarred = notes.allSatisfy(\.starred)
+            let allVIP = notes.allSatisfy(\.vip)
+            Button(allVIP ? "Remove VIP" : "Make VIP — Keep at the Top") { store.setVIP(ids, !allVIP) }
             Button(allStarred ? "Remove Star" : "Star") { store.setStarred(ids, !allStarred) }
             Menu("Topics and Groups") { topicItems }
             Menu("Colour") { colorItems }

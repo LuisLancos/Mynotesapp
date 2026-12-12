@@ -62,6 +62,9 @@ struct SidebarView: View {
             List(selection: filterBinding) {
                 Section("Notes") {
                     row("All Notes", "tray.full", counts.all).tag(NoteFilter.all)
+                    if counts.vip > 0 {
+                        row("VIP", "crown", counts.vip).tag(NoteFilter.vip)
+                    }
                     row("Starred", "star", counts.starred).tag(NoteFilter.starred)
                     row("Disappearing", "hourglass", counts.expiring).tag(NoteFilter.expiring)
                     row("No Topic", "tray", counts.unfiled).tag(NoteFilter.unfiled)

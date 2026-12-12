@@ -251,6 +251,14 @@ enum FeatureCheck {
         step(1.0) {
             let newest = store.notes(filter: .all, sort: .created).first
             print("CHECK icon drop note: \"\(newest?.title ?? "<none>")\" panelIsKey=\(panel.isKeyWindow)")
+            // 10. A VIP note goes to the top, whatever the order.
+            store.setVIP([json], true)
+            let firsts = NoteSort.allCases.map { store.notes(filter: .all, sort: $0).first?.id == json }
+            print("CHECK VIP: first under every sort=\(firsts)")
+            state.selection = [json]
+        }
+        step(0.8) {
+            shot("f9-vip")
             state.selection = Set(store.notes(filter: .all).prefix(3).map(\.id))
         }
         step(0.8) {

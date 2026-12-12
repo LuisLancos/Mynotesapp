@@ -4,6 +4,7 @@ import Foundation
 
 public enum NoteFilter: Hashable {
     case all
+    case vip
     case starred
     case expiring
     case unfiled
@@ -51,6 +52,7 @@ public struct NoteSection: Identifiable {
 
 public struct NoteCounts {
     public var all = 0
+    public var vip = 0
     public var starred = 0
     public var expiring = 0
     public var unfiled = 0
@@ -237,6 +239,11 @@ public final class NotesStore: ObservableObject {
 
     public func setStarred(_ ids: Set<UUID>, _ starred: Bool) {
         updateNotes(ids) { $0.starred = starred }
+    }
+
+    /// VIP notes stay at the top of every list.
+    public func setVIP(_ ids: Set<UUID>, _ vip: Bool) {
+        updateNotes(ids) { $0.vip = vip }
     }
 
     /// Files the notes under this one topic only, or under none.
@@ -624,6 +631,7 @@ public final class NotesStore: ObservableObject {
         guard !note.isTrashed else { return false }
         switch filter {
         case .all, .trash: return true
+        case .vip: return note.vip
         case .starred: return note.starred
         case .expiring: return note.expiresAt != nil
         case .encrypted: return note.isEncrypted
@@ -677,7 +685,7 @@ public final class NotesStore: ObservableObject {
         if case .expiring = filter {
             // Soonest to disappear first.
             result.sort { ($0.expiresAt ?? .distantFuture) < ($1.expiresAt ?? .distantFuture) }
-            return result
+            return Self.vipFirst(result)
         }
         if case .trash = filter {
             result.sort { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
@@ -689,7 +697,13 @@ public final class NotesStore: ObservableObject {
         case .title:
             result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }
-        return result
+        return Self.vipFirst(result)
+    }
+
+    /// VIP notes first, each part keeping the order it already had.
+    private static func vipFirst(_ notes: [Note]) -> [Note] {
+        guard notes.contains(where: \.vip) else { return notes }
+        return notes.filter(\.vip) + notes.filter { !$0.vip }
     }
 
     public func counts() -> NoteCounts {
@@ -701,6 +715,7 @@ public final class NotesStore: ObservableObject {
                 continue
             }
             c.all += 1
+            if note.vip { c.vip += 1 }
             if note.starred { c.starred += 1 }
             if note.expiresAt != nil { c.expiring += 1 }
             if note.isEncrypted { c.encrypted += 1 }
@@ -714,7 +729,16 @@ public final class NotesStore: ObservableObject {
     }
 
     /// Splits notes into titled sections. The order of notes inside a section is kept.
-    public func sections(_ notes: [Note], grouping: NoteGrouping) -> [NoteSection] {
+    public func sections(_ all: [Note], grouping: NoteGrouping) -> [NoteSection] {
+        if grouping == .none { return [NoteSection(id: "all", title: "", notes: all)] }
+        // VIP notes get the first section to themselves, so they stay on top of any grouping.
+        let vips = all.filter { $0.vip && !$0.isTrashed }
+        guard !vips.isEmpty else { return grouped(all, grouping: grouping) }
+        let rest = all.filter { !($0.vip && !$0.isTrashed) }
+        return [NoteSection(id: "vip", title: "VIP", notes: vips)] + (rest.isEmpty ? [] : grouped(rest, grouping: grouping))
+    }
+
+    private func grouped(_ notes: [Note], grouping: NoteGrouping) -> [NoteSection] {
         switch grouping {
         case .none:
             return [NoteSection(id: "all", title: "", notes: notes)]

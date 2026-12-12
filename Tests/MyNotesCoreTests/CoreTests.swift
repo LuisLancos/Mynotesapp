@@ -580,6 +580,37 @@ final class LabelAndVaultTests: XCTestCase {
         XCTAssertNil(store.convertTopicToGroup(business))
     }
 
+    func testVIPNotesStayOnTopOfEveryOrderAndGrouping() {
+        let store = makeStore()
+        let topic = store.addTopic(name: "Alpha")
+        let apple = store.createNote(text: "Apple", topicID: topic)
+        let vip = store.createNote(text: "Zebra — the one that matters")
+        let mango = store.createNote(text: "Mango")
+        store.setText(apple, "Apple, edited last")   // newest edit, and first by title
+        store.setVIP([vip], true)
+
+        for sort in NoteSort.allCases {
+            XCTAssertEqual(store.notes(filter: .all, sort: sort).first?.id, vip, "\(sort)")
+        }
+        XCTAssertEqual(store.notes(filter: .all, sort: .title).map(\.id), [vip, apple, mango])
+        XCTAssertEqual(store.notes(filter: .vip).map(\.id), [vip])
+        XCTAssertEqual(store.counts().vip, 1)
+
+        let sections = store.sections(store.notes(filter: .all, sort: .title), grouping: .topic)
+        XCTAssertEqual(sections.map(\.title), ["VIP", "Alpha", "No Topic"])
+        XCTAssertEqual(sections.first?.notes.map(\.id), [vip])
+        XCTAssertEqual(store.sections(store.notes(filter: .all), grouping: .none).first?.notes.first?.id, vip)
+
+        store.flush()
+        XCTAssertTrue(makeStore().note(vip)?.vip == true)
+        XCTAssertTrue(Exporter(library: store.library).markdown(for: store.note(vip)!).contains("vip: true\n"))
+        store.setVIP([vip], false)
+        XCTAssertEqual(store.notes(filter: .all, sort: .title).first?.id, apple)
+        store.trash([apple])
+        store.setVIP([apple], true)
+        XCTAssertEqual(store.notes(filter: .trash).map(\.id), [apple])
+    }
+
     func testOlderLibrariesWithOneTopicStillLoad() throws {
         let topic = UUID()
         let note = UUID()

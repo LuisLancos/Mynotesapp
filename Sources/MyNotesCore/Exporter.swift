@@ -102,6 +102,7 @@ public struct Exporter {
             out.append("groups: [\(noteGroups.map { yaml($0.name) }.joined(separator: ", "))]")
         }
         if let color = note.color { out.append("colour: \(color.rawValue)") }
+        if note.vip { out.append("vip: true") }
         if note.starred { out.append("starred: true") }
         if let e = note.expiresAt { out.append("disappears: \(LibraryCoding.isoString(e))") }
         out.append("---")

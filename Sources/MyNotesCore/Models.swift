@@ -65,6 +65,8 @@ public struct Note: Identifiable, Codable, Hashable {
     public var createdAt: Date
     public var updatedAt: Date
     public var starred: Bool
+    /// A VIP note stays at the top of every list, whatever the sort order.
+    public var vip: Bool
     /// The topics this note is filed under. A note can carry several.
     public var topicIDs: [UUID]
     /// Groups the note was put in directly. It also counts as being in the group of each of its topics.
@@ -88,6 +90,7 @@ public struct Note: Identifiable, Codable, Hashable {
         createdAt: Date = Date(),
         updatedAt: Date? = nil,
         starred: Bool = false,
+        vip: Bool = false,
         topicID: UUID? = nil,
         topicIDs: [UUID] = [],
         groupIDs: [UUID] = [],
@@ -103,6 +106,7 @@ public struct Note: Identifiable, Codable, Hashable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
         self.starred = starred
+        self.vip = vip
         self.topicIDs = topicID.map { first in [first] + topicIDs.filter { $0 != first } } ?? topicIDs
         self.groupIDs = groupIDs
         self.color = color
@@ -118,6 +122,7 @@ public struct Note: Identifiable, Codable, Hashable {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         starred = try c.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        vip = try c.decodeIfPresent(Bool.self, forKey: .vip) ?? false
         if let ids = try c.decodeIfPresent([UUID].self, forKey: .topicIDs) {
             topicIDs = ids
         } else {
@@ -134,7 +139,7 @@ public struct Note: Identifiable, Codable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, createdAt, updatedAt, starred, topicID, topicIDs, groupIDs, color, references, expiresAt, deletedAt, sourceID, sealed
+        case id, text, createdAt, updatedAt, starred, vip, topicID, topicIDs, groupIDs, color, references, expiresAt, deletedAt, sourceID, sealed
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -146,6 +151,7 @@ public struct Note: Identifiable, Codable, Hashable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(starred, forKey: .starred)
+        if vip { try c.encode(vip, forKey: .vip) }
         try c.encode(topicIDs, forKey: .topicIDs)
         if !groupIDs.isEmpty { try c.encode(groupIDs, forKey: .groupIDs) }
         try c.encodeIfPresent(color, forKey: .color)

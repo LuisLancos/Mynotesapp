@@ -164,6 +164,15 @@ struct EditorView: View {
             .help(note.starred ? "Remove star" : "Star this note")
 
             Button {
+                store.setVIP(ids, !note.vip)
+            } label: {
+                Image(systemName: note.vip ? "crown.fill" : "crown")
+                    .foregroundStyle(note.vip ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(note.vip ? "VIP: always at the top of the list. Click to remove." : "Make this a VIP note, kept at the top of the list")
+
+            Button {
                 showTopics = true
             } label: {
                 Label(Self.filedUnder(note, in: store), systemImage: "tag")
