@@ -24,7 +24,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>MyNotes reads the address and title of the page open in your browser, so you can add it to a note.</string>
+    <string>MyNotes reads the address and title of the page open in your browser, or the subject and sender of the email selected in Mail, so you can add it to a note.</string>
     <!-- Lets Finder offer "Open With → MyNotes" for text, Markdown and code files. -->
     <key>CFBundleDocumentTypes</key>
     <array>

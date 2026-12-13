@@ -5,6 +5,8 @@ import MyNotesCore
 enum IncomingItem {
     case web(String, title: String?)
     case file(URL)
+    /// A message dragged out of Mail: its link and, when Mail gave it, the subject.
+    case email(String, title: String?)
 }
 
 /// Reads links, files and pictures from a pasteboard, for both paste and drag-and-drop.
@@ -39,6 +41,8 @@ enum Incoming {
             } else if let string = item.string(forType: .URL), let url = URL(string: string) {
                 if url.isFileURL {
                     result.append(.file((url as NSURL).filePathURL ?? url))
+                } else if ReferenceFactory.messageURL(from: string) != nil {
+                    result.append(.email(string, title: item.string(forType: urlName)))
                 } else if ReferenceFactory.webURL(from: string) != nil {
                     result.append(.web(string, title: item.string(forType: urlName)))
                 }
@@ -51,6 +55,9 @@ enum Incoming {
         let text = pasteboard.string(forType: .string)
         if result.isEmpty, plainText, let text, let urls = ReferenceFactory.webAddresses(inPasted: text) {
             result = urls.map { .web($0.absoluteString, title: nil) }
+        }
+        if result.isEmpty, plainText, let text, let links = ReferenceFactory.messageAddresses(inPasted: text) {
+            result = links.map { .email($0.absoluteString, title: nil) }
         }
         if result.isEmpty, plainText, let text, let paths = ReferenceFactory.existingPaths(inPasted: text) {
             result = paths.map { .file($0) }

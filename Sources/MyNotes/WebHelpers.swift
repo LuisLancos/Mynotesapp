@@ -99,3 +99,70 @@ enum BrowserTab {
         return .failure(Failure(message: lastMessage))
     }
 }
+
+/// Reads which emails are selected in Mail, to add them to a note as cards.
+enum MailSelection {
+    struct Email {
+        var id: String
+        var subject: String
+        var sender: String
+
+        /// "Subject — Sender's name"
+        var title: String {
+            // "Ada Lovelace <ada@example.com>" is shown as the name alone.
+            let name = sender.components(separatedBy: "<").first?
+                .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\""))) ?? ""
+            let from = name.isEmpty ? sender.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")) : name
+            let subject = self.subject.isEmpty ? "(no subject)" : self.subject
+            return from.isEmpty ? subject : "\(subject) — \(from)"
+        }
+    }
+
+    private static let mail = "com.apple.mail"
+
+    static var isMailRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == mail }
+    }
+
+    static let script = """
+        tell application id "com.apple.mail"
+            set picked to selection
+            if picked is missing value then return ""
+            set out to ""
+            set n to 0
+            repeat with m in picked
+                set out to out & (message id of m) & tab & (subject of m) & tab & (sender of m) & linefeed
+                set n to n + 1
+                if n ≥ 20 then exit repeat
+            end repeat
+            return out
+        end tell
+        """
+
+    /// The lines the script returns, one email each: id, subject and sender with tabs between.
+    static func parse(_ text: String) -> [Email] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard let id = parts.first, !id.isEmpty else { return nil }
+            return Email(id: id, subject: parts.count > 1 ? parts[1] : "", sender: parts.count > 2 ? parts[2] : "")
+        }
+    }
+
+    /// Blocks while Mail answers, so call it off the main thread.
+    static func read() -> Result<[Email], BrowserTab.Failure> {
+        var error: NSDictionary?
+        let result = NSAppleScript(source: script)?.executeAndReturnError(&error)
+        if let error {
+            let code = error[NSAppleScript.errorNumber] as? Int ?? 0
+            if code == -1743 {
+                return .failure(.init(message: "MyNotes is not allowed to ask Mail which email is selected. Allow it in System Settings → Privacy & Security → Automation → MyNotes. You can also drag the email from Mail into the note."))
+            }
+            return .failure(.init(message: "Mail did not answer (\(error[NSAppleScript.errorMessage] as? String ?? "error \(code)"))."))
+        }
+        let emails = parse(result?.stringValue ?? "")
+        if emails.isEmpty {
+            return .failure(.init(message: "No email is selected in Mail. Select one in Mail’s message list, then choose this again."))
+        }
+        return .success(emails)
+    }
+}

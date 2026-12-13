@@ -376,6 +376,28 @@ enum FeatureCheck {
             Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s4-none-here.png"))
             state.search = ""
             state.filter = .all
+            // An email dragged out of Mail arrives as Mail's link to it, with the subject as its name.
+            state.selection = Set(store.notes(filter: .all, search: "shopping").prefix(1).map(\.id))
+        }
+        step(1.2) {
+            let board = pasteboard(link: ("message:%3CCAF123.456@mail.example.com%3E", "Invoice for March"))
+            let kinds = Incoming.items(from: board, plainText: false).map { item -> String in
+                if case .email(let link, let title) = item { return "email \(title ?? "-") \(link)" }
+                return "not an email"
+            }
+            let took = editor()?.takeIncoming(from: board) ?? false
+            let typed = pasteboard(text: "message:%3CSECOND@mail.example.com%3E")
+            let tookTyped = editor()?.takeIncoming(from: typed) ?? false
+            print("CHECK email from Mail: read=\(kinds) taken=\(took) pastedLinkTaken=\(tookTyped)")
+        }
+        step(1.5) {
+            let note = state.selection.first.flatMap { store.note($0) }
+            let cards = note?.references.map { "\($0.kind.rawValue) \"\($0.title)\" \($0.location)" } ?? []
+            let opens = note?.references.first.map { ReferenceFactory.resolve($0).url?.scheme ?? "-" } ?? "-"
+            print("CHECK email cards: \(cards) opensWith=\(opens) foundBySubject=\(titles("invoice march")) cardsInText=\(editor()?.textStorage.map { storage in var n = 0; storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { v, _, _ in if v is ReferenceAttachment { n += 1 } }; return n } ?? -1)")
+            Snapshotter.capture(panel.contentView, to: out.appendingPathComponent("s5-email-card.png"))
+            let read = MailSelection.parse("ABC.1@mail.example.com\tInvoice for March\tAda Lovelace <ada@example.com>\nXYZ@x\t\tbilling@example.com\n")
+            print("CHECK emails read from Mail: \(read.map { "\($0.title) → \(ReferenceFactory.messageLink(id: $0.id) ?? "-")" })")
         }
         step(0.5) { NSApp.terminate(nil) }
         runInTurn(steps)

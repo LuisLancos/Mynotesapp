@@ -293,6 +293,8 @@ final class AppActions: ObservableObject {
             return ReferenceFactory.web(from: address, title: title, now: store.now()).map { ($0, !named) }
         case .file(let url):
             return (ReferenceFactory.file(at: url, now: store.now()), false)
+        case .email(let link, let title):
+            return ReferenceFactory.email(from: link, title: title, now: store.now()).map { ($0, false) }
         }
     }
 
@@ -453,6 +455,27 @@ final class AppActions: ObservableObject {
         }
     }
 
+    /// Reads the emails selected in Mail and hands them over as things to add to a note.
+    func readSelectedEmails(_ completion: @escaping ([IncomingItem]) -> Void) {
+        guard MailSelection.isMailRunning else {
+            inform("Mail is not open", "Open Mail, select the email you want, then choose this again. You can also drag an email from Mail into the note.")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = MailSelection.read()
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let emails):
+                    completion(emails.compactMap { email in
+                        ReferenceFactory.messageLink(id: email.id).map { .email($0, title: email.title) }
+                    })
+                case .failure(let failure):
+                    self?.inform("Couldn’t read the email from Mail", failure.message)
+                }
+            }
+        }
+    }
+
     func addBrowserTab(to noteID: UUID) {
         readBrowserTab { [weak self] tab in
             guard let self else { return }
@@ -486,6 +509,12 @@ final class AppActions: ObservableObject {
 
     func open(_ reference: Reference, inReader: Bool = false) {
         let resolved = ReferenceFactory.resolve(reference)
+        if reference.kind == .email {
+            // Mail opens its own links. Nothing can tell beforehand whether the message is still there.
+            if let url = resolved.url, NSWorkspace.shared.open(url) { return }
+            inform("This email can’t be opened", "Links to emails open in Apple’s Mail app.")
+            return
+        }
         guard let url = resolved.url, resolved.exists else {
             inform("“\(reference.title)” can’t be found", "It may have been moved to another disk, renamed by another app, or deleted.\n\n\(reference.location)")
             return

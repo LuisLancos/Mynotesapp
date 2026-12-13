@@ -20,6 +20,7 @@ public enum WelcomeNote {
         ## Links, files and pictures inside a note
 
         - **Add one** — paste a link, a file, a folder's path or a picture with ⌘V, drop it on the note, or use **Add** above the text. It shows as a card right where you put it. ⌥⇧⌘V pastes as plain text instead.
+        - **Emails** — drag an email from Mail into a note, or select it in Mail and choose **Add → Email Selected in Mail**. The card opens that email in Mail.
         - **Comment on it** — every card has a box for your comments, with as many lines as you like. ⌘↩ takes you back to the note.
         - **Move it** — drag the ≡ handle at the card's top right to another line. Backspace deletes a card, and ⌘Z brings it back.
         - **Resize a picture** — drag the round handle in its corner. Double-click the handle for the usual size.
@@ -66,6 +67,7 @@ public enum WelcomeNote {
         "5f47bb586c80a20583334b2d553a7620b6547e47246cd3e44d998d8ecf795f87",
         "6cc1cc2527b9d622752c06610642db5fe3491a43003f840102f4fa1142ba76de",
         "7a0d8b462352770a0dafc130842641389940b52f1c7c91e884452d726e16e046",
+        "e58a23f592aef0f77f897b1e2f33a6d2a4cbce061b23b7ba33983799dc8c6598",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

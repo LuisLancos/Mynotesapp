@@ -176,13 +176,14 @@ struct EditorView: View {
                     showLinkPopover = true
                 }
                 Button("Page Open in Your Browser") { actions.addBrowserTab(to: noteID) }
+                Button("Email Selected in Mail") { actions.readSelectedEmails { addAtCursor($0) } }
                 Button("File, Folder or Picture…") { addAtCursor(actions.pickFiles()) }
             } label: {
                 Label("Add", systemImage: "paperclip")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Add a website, file, folder or picture where the cursor is. You can also paste or drop one into the text.")
+            .help("Add a website, an email, a file, folder or picture where the cursor is. You can also paste or drop one into the text.")
             .popover(isPresented: $showLinkPopover, arrowEdge: .bottom) { linkPopover }
             Spacer()
             Picker("View", selection: $state.showFormatted) {
@@ -706,13 +707,13 @@ struct ReferenceCard: View {
                     Button {
                         actions.open(reference, inReader: readable)
                     } label: {
-                        Text(resolved.exists ? (reference.kind == .web ? reference.location : (resolved.url?.path ?? reference.location)) : "Not found: \(reference.location)")
+                        Text(reference.kind == .email ? "Open in Mail" : resolved.exists ? (reference.kind == .web ? reference.location : (resolved.url?.path ?? reference.location)) : "Not found: \(reference.location)")
                             .font(.caption)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     .buttonStyle(.link)
-                    .help(readable ? "Open in MyNotes to read and edit" : "Open")
+                    .help(readable ? "Open in MyNotes to read and edit" : reference.kind == .email ? "Open this email in Mail" : "Open")
 
                     CommentEditor(
                         text: reference.comment,
@@ -752,8 +753,8 @@ struct ReferenceCard: View {
                     } label: {
                         Image(systemName: "arrow.up.forward.square")
                     }
-                    .help(reference.kind == .web ? "Open in your browser" : "Open with its usual app")
-                    if reference.kind != .web {
+                    .help(reference.kind == .web ? "Open in your browser" : reference.kind == .email ? "Open in Mail" : "Open with its usual app")
+                    if reference.kind == .file || reference.kind == .folder {
                         Button {
                             actions.reveal(reference)
                         } label: {
@@ -803,6 +804,7 @@ struct ReferenceCard: View {
         if missing { return "exclamationmark.triangle" }
         switch reference.kind {
         case .web: return "globe"
+        case .email: return "envelope"
         case .file: return "doc.text"
         case .folder: return "folder.fill"
         }

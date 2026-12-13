@@ -69,6 +69,8 @@ public struct Exporter {
             switch ref.kind {
             case .web:
                 lines.append("- [\(title)](\(ref.location))")
+            case .email:
+                lines.append("- ✉️ [\(title)](\(ref.location))")
             case .file:
                 lines.append("- 📄 **\(title)** — `\(ref.location)`")
             case .folder:
@@ -108,6 +110,8 @@ public struct Exporter {
         switch ref.kind {
         case .web:
             lines.append("[\(title)](\(ref.location))")
+        case .email:
+            lines.append("✉️ [\(title)](\(ref.location))")
         case .file, .folder:
             let address = URL(fileURLWithPath: ref.location).absoluteString
             if pictures, ref.kind == .file, pictureExtensions.contains((ref.location as NSString).pathExtension.lowercased()) {

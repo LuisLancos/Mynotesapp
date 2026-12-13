@@ -69,6 +69,50 @@ public enum ReferenceFactory {
         return urls
     }
 
+    /// Mail's link to a message, as it comes with a message dragged out of Mail: "message:%3Cid%3E".
+    public static func messageURL(from input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace), let url = URL(string: text),
+              url.scheme?.lowercased() == "message", text.count > "message:".count
+        else { return nil }
+        return url
+    }
+
+    /// The link Mail opens for the message with this id (the "Message-ID" of the email, without "<" and ">").
+    public static func messageLink(id: String) -> String? {
+        let id = id.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>")))
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "@.-_~")
+        guard !id.isEmpty, let escaped = id.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return "message://%3C\(escaped)%3E"
+    }
+
+    /// The message links in pasted text, when the text is nothing but such links, one per line.
+    public static func messageAddresses(inPasted text: String) -> [URL]? {
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty, lines.count <= 50 else { return nil }
+        var urls: [URL] = []
+        for line in lines {
+            guard let url = messageURL(from: line) else { return nil }
+            urls.append(url)
+        }
+        return urls
+    }
+
+    /// A pointer to an email in Mail. The title is the subject when Mail gave one.
+    public static func email(from input: String, title: String? = nil, now: Date = Date()) -> Reference? {
+        guard let url = messageURL(from: input) else { return nil }
+        let shown = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Reference(
+            kind: .email,
+            title: (shown?.isEmpty == false ? shown! : "Email"),
+            location: url.absoluteString,
+            addedAt: now
+        )
+    }
+
     public static func web(from input: String, title: String? = nil, now: Date = Date()) -> Reference? {
         guard let url = webURL(from: input) else { return nil }
         let fallback = url.host ?? url.absoluteString
@@ -105,7 +149,7 @@ public enum ReferenceFactory {
     /// Where the reference points now. A file that was moved or renamed is followed through its bookmark.
     public static func resolve(_ reference: Reference) -> Resolved {
         switch reference.kind {
-        case .web:
+        case .web, .email:
             let url = URL(string: reference.location)
             return Resolved(url: url, exists: url != nil)
         case .file, .folder:

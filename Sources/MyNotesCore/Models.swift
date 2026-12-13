@@ -5,12 +5,14 @@ import Foundation
 public struct Reference: Identifiable, Codable, Hashable {
     public enum Kind: String, Codable, CaseIterable {
         case web, file, folder
+        /// A message in Mail. The location is Mail's own link to it, "message:<id>".
+        case email
     }
 
     public var id: UUID
     public var kind: Kind
     public var title: String
-    /// The URL string for a web page, or the path for a file or folder.
+    /// The URL string for a web page, the path for a file or folder, or Mail's link to a message.
     public var location: String
     /// Bookmark for a file or folder, so the pointer survives a rename or move.
     public var bookmark: Data?

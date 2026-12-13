@@ -1064,6 +1064,43 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(found("offsite"), [])
     }
 
+    func testEmailCards() throws {
+        // What Mail puts on a dragged message, with and without the two slashes.
+        XCTAssertNotNil(ReferenceFactory.messageURL(from: "message:%3CABC.123@mail.example.com%3E"))
+        XCTAssertNotNil(ReferenceFactory.messageURL(from: " message://%3CABC.123@mail.example.com%3E\n"))
+        XCTAssertNil(ReferenceFactory.messageURL(from: "message:"))
+        XCTAssertNil(ReferenceFactory.messageURL(from: "https://example.com"))
+        XCTAssertNil(ReferenceFactory.messageURL(from: "message: see you at five"))
+        XCTAssertNil(ReferenceFactory.webURL(from: "message:%3CABC@x%3E"), "an email link is not a web page")
+
+        let card = try XCTUnwrap(ReferenceFactory.email(from: "message:%3CABC.123@mail.example.com%3E", title: " Invoice for March "))
+        XCTAssertEqual(card.kind, .email)
+        XCTAssertEqual(card.title, "Invoice for March")
+        XCTAssertEqual(card.location, "message:%3CABC.123@mail.example.com%3E")
+        XCTAssertEqual(ReferenceFactory.email(from: "message:%3CABC@x%3E")?.title, "Email", "a name when Mail gives no subject")
+        let resolved = ReferenceFactory.resolve(card)
+        XCTAssertTrue(resolved.exists)
+        XCTAssertEqual(resolved.url?.scheme, "message")
+
+        // The link for a message id read from Mail; odd characters in the id are escaped.
+        XCTAssertEqual(ReferenceFactory.messageLink(id: "ABC.123@mail.example.com"), "message://%3CABC.123@mail.example.com%3E")
+        XCTAssertEqual(ReferenceFactory.messageLink(id: "<a+b/c=d@x.com>"), "message://%3Ca%2Bb%2Fc%3Dd@x.com%3E")
+        XCTAssertNil(ReferenceFactory.messageLink(id: "  "))
+        XCTAssertEqual(ReferenceFactory.messageAddresses(inPasted: "message:%3Ca@x%3E\nmessage:%3Cb@x%3E")?.count, 2)
+        XCTAssertNil(ReferenceFactory.messageAddresses(inPasted: "message:%3Ca@x%3E and some words"))
+
+        // Kept, found by search, and written out as a link.
+        let store = makeStore()
+        let id = store.createNote(text: "Suppliers")
+        store.addReference(card, to: id)
+        store.flush()
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.note(id)?.references.first?.kind, .email)
+        XCTAssertEqual(reloaded.notes(filter: .all, search: "invoice march").map(\.id), [id])
+        XCTAssertEqual(reloaded.note(id)?.searchMatch(words: ["invoice"]), SearchMatch(place: .card, line: "Invoice for March"))
+        XCTAssertTrue(Exporter.markdown(for: card).contains("[Invoice for March](message:%3CABC.123@mail.example.com%3E)"))
+    }
+
     func testTheRowShowsTheLineThatWasFound() {
         let filler = (1...30).map { "Line \($0)" }.joined(separator: "\n")
         let long = "A sentence that goes on for quite a while before it gets to the word everybody was looking for, which is marzipan."
