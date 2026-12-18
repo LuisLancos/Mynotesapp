@@ -433,6 +433,15 @@ enum FeatureCheck {
         step(1.0) {
             shot("t6-search-problem")
             state.search = ""
+            actions.showHelp(at: "AI agents on this Mac")
+        }
+        step(1.5) {
+            let view = editor()
+            let ns = (view?.string ?? "") as NSString
+            let caret = min(view?.selectedRange().location ?? 0, ns.length)
+            let line = ns.substring(with: ns.lineRange(for: NSRange(location: max(0, caret - 1), length: 0)))
+            print("CHECK help at the agents section: \(line.trimmingCharacters(in: .whitespacesAndNewlines))")
+            shot("t7-help-agents")
             if let savedScope { defaults.set(savedScope, forKey: "taskScope") } else { defaults.removeObject(forKey: "taskScope") }
             if let savedPlace { defaults.set(savedPlace, forKey: "panelPlace") } else { defaults.removeObject(forKey: "panelPlace") }
         }

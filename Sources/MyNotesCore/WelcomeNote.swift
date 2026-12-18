@@ -55,6 +55,47 @@ public enum WelcomeNote {
         - **Disappearing notes** — the hourglass makes a note vanish after an hour, a day, a week, a month, or on a date you pick.
         - **Trash** — a deleted note waits in the Trash for 30 days.
 
+        ## AI agents on this Mac
+
+        Agents such as Claude Desktop, Claude Code and CortexOS can search your notes and read them, with their pictures, videos, files, links and emails. They can also list your tasks. If you allow it, they can add notes, add text to a note, and add, tick and change tasks.
+
+        - **Turn it on** — gear menu → **AI Agents on This Mac** → **Let AI Agents Read My Notes**. To let agents make changes too, also turn on **Let AI Agents Add Notes and Edit Tasks**.
+        - **Only here, only while open** — agents reach your notes only from this Mac, and only while MyNotes is open. Quitting MyNotes ends their access. Encrypted notes and the Trash are never shared or changed.
+
+        **Connect Claude Desktop**
+
+        1. In MyNotes: gear menu → **AI Agents on This Mac** → **Copy Setup for Claude Desktop**.
+        2. In Claude Desktop: **Settings → Developer → Edit Config**. This opens claude_desktop_config.json.
+        3. Paste what you copied inside **"mcpServers": { … }**. If the file is empty, write **{ "mcpServers": { } }** first and paste between the inner braces.
+        4. Save, then quit and reopen Claude Desktop. MyNotes shows in its list of tools; ask, for example, "Search my notes for the launch plan".
+
+        **Connect Claude Code**
+
+        1. In MyNotes: gear menu → **AI Agents on This Mac** → **Copy Setup for Claude Code**.
+        2. Paste the command into Terminal and press Return. It is needed only once.
+        3. Start Claude Code again. **/mcp** lists MyNotes.
+
+        **Connect CortexOS**
+
+        CortexOS connects to an address on this Mac, which MyNotes keeps open while it runs: **http://127.0.0.1:47823/mcp**.
+
+        1. In MyNotes: gear menu → **AI Agents on This Mac** → **Copy Access Key**. Save the key in CortexOS as the secret **MYNOTES_ACCESS_KEY** (in its Vault, or as an environment variable of the engine).
+        2. Add the MCP server as a space administrator: **/mcp add**, with the name **mynotes**, the address above, transport **http** and bearer authentication using **MYNOTES_ACCESS_KEY**. Or use **Copy Setup for CortexOS** and paste the entry under **mcp_servers → servers** in the company's config.json.
+        3. Run the connection test (**/mcp test mynotes**), then grant the MyNotes tools to the teams that should use them.
+        4. If CortexOS runs in Docker, use **http://host.docker.internal:47823/mcp** as the address.
+
+        CortexOS keeps only the text of what tools return, so it gets the words read from pictures and descriptions of videos rather than the images themselves.
+
+        **What agents can do**
+
+        - **search_notes** — the same search as the app, with title:, body:, date: and the rest.
+        - **read_note** — a whole note, with its attachments in place.
+        - **get_attachment** — one picture, video, PDF, document, folder or link in full.
+        - **list_tasks** — tasks note by note, late ones first.
+        - **add_task**, **update_task**, **create_note**, **append_to_note** — the changes, when you allow them.
+
+        **Make a New Access Key** in the same menu replaces the key; give the new one to CortexOS.
+
         ## Export and import
 
         The gear at the bottom left exports everything, or just the selected notes, as Markdown or JSON, and imports your notes from Mini Note. ⇧⌘S saves the open note as a file.
@@ -85,6 +126,7 @@ public enum WelcomeNote {
         "e58a23f592aef0f77f897b1e2f33a6d2a4cbce061b23b7ba33983799dc8c6598",
         "9b0bd2033f67c2748dbc4553d432764c0ee3d7dc9ef57fcb9f664d11a9760921",
         "67eee66d9675859abc45aeedd08406eae28ae8541f8b1af63950cc3cab1c047e",
+        "8429c82aa06e52df18c48f0807a5aa025859eab8c46bc88e7ca3e5533803da81",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

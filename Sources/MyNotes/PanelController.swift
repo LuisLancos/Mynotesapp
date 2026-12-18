@@ -164,6 +164,7 @@ final class PanelController: NSObject, NSWindowDelegate {
                 .environmentObject(store)
                 .environmentObject(state)
                 .environmentObject(actions)
+                .environmentObject(actions.agents)
         )
         // The window decides its size; the SwiftUI content just fills it.
         host.sizingOptions = []

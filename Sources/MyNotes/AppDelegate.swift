@@ -34,6 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // A new library starts with the welcome note; an older welcome note you never changed is brought up to date.
         if store.isNewLibrary { addWelcomeNote() } else if store.refreshWelcomeNote() > 0 { store.flush() }
         store.sweep()
+        // While sharing with AI agents is on, the helper they connect to runs alongside the app.
+        actions.agents.bridge = AgentBridge(store: store, directory: Self.dataDirectory)
+        actions.agents.start()
         // Notes that are due to disappear are checked every minute while the app runs.
         sweepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.store.sweep()
@@ -66,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         store?.flush()
+        actions?.agents.stop()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

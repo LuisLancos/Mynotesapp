@@ -329,6 +329,7 @@ struct SidebarView: View {
                     Button("Open Under the Menu Bar Icon Again") { actions.panelController?.forgetPlace() }
                     Divider()
                 }
+                AgentMenu()
                 Menu("Encrypted Notes") {
                     if store.isUnlocked {
                         Button("Lock Now") { store.lock() }
@@ -445,5 +446,55 @@ struct NamePromptView: View {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         onCommit(text)
         dismiss()
+    }
+}
+
+/// Gear menu: letting AI agents on this Mac search and read the notes, and how to connect each one.
+struct AgentMenu: View {
+    @EnvironmentObject var agents: AgentHost
+    @EnvironmentObject var state: AppState
+    @EnvironmentObject var actions: AppActions
+
+    var body: some View {
+        Menu("AI Agents on This Mac") {
+            Toggle("Let AI Agents Read My Notes", isOn: Binding(get: { agents.isOn }, set: { agents.setOn($0) }))
+            if agents.isOn {
+                Toggle("Let AI Agents Add Notes and Edit Tasks", isOn: Binding(get: { agents.canWrite }, set: { agents.setCanWrite($0) }))
+                Divider()
+                Button("Copy Setup for Claude Code") {
+                    agents.copy(agents.claudeCodeSetup)
+                    state.notice = "Copied a command for Claude Code. Paste it into Terminal and run it once; Claude Code can then search and read your notes."
+                }
+                Button("Copy Setup for Claude Desktop") {
+                    agents.copy(agents.claudeDesktopSetup)
+                    state.notice = "Copied an entry for Claude Desktop. In Claude Desktop open Settings → Developer → Edit Config, paste it inside \"mcpServers\", save, and restart Claude."
+                }
+                Button("Copy Setup for CortexOS") {
+                    agents.copy(agents.cortexSetup)
+                    state.notice = "Copied the MCP server entry for CortexOS (address \(agents.address)). Add it with /mcp add or under mcp_servers.servers in the company's config.json, and save the access key (Copy Access Key) as the secret MYNOTES_ACCESS_KEY. If CortexOS runs in Docker, use host.docker.internal instead of 127.0.0.1."
+                }
+                Button("Copy Access Key") {
+                    if let key = agents.access?.token { agents.copy(key) }
+                    state.notice = "Copied the access key that agents connecting to \(agents.address) must send. Keep it private."
+                }
+                Button("Make a New Access Key") {
+                    agents.newKey()
+                    state.notice = "Made a new access key. Agents that connect by address need the new key; the old one no longer works."
+                }
+            }
+            if let problem = agents.problem {
+                Divider()
+                Text(problem)
+            }
+            Divider()
+            Button("How to Connect Agents…") {
+                actions.showHelp(at: "AI agents on this Mac")
+            }
+            Divider()
+            Text(agents.canWrite
+                 ? "Agents can read, add notes and text, and add and change tasks. Encrypted notes and the Trash are never shared."
+                 : "Agents only read. Encrypted notes and the Trash are never shared.")
+            Text("Only agents on this Mac, and only while MyNotes is open.")
+        }
     }
 }

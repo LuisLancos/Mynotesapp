@@ -11,6 +11,8 @@ final class AppActions: ObservableObject {
     let state: AppState
     weak var panelController: PanelController?
     weak var documents: OpenFiles?
+    /// Sharing notes with AI agents on this Mac.
+    lazy var agents = AgentHost(directory: AppDelegate.dataDirectory)
 
     private var leavingNote: AnyCancellable?
 
@@ -746,13 +748,20 @@ final class AppActions: ObservableObject {
     }
 
     /// Shows the welcome note, which explains the app. If it was deleted or changed, a fresh one is made.
-    func showHelp() {
+    /// Opens the help note, at the heading `section` when one is given.
+    func showHelp(at section: String? = nil) {
         let id = store.welcomeNoteID ?? store.createNote(text: WelcomeNote.text)
         state.filter = .all
         state.search = ""
         state.activeFile = nil
         panelController?.show()
-        DispatchQueue.main.async { [state] in state.selection = [id] }
+        let line = section.flatMap { heading in
+            store.note(id)?.text.components(separatedBy: "\n").firstIndex { $0.hasPrefix("## ") && $0.contains(heading) }
+        }
+        DispatchQueue.main.async { [state] in
+            state.selection = [id]
+            if let line { state.revealLine = (id, line) }
+        }
     }
 
     func openDataFolder() {

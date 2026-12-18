@@ -97,20 +97,26 @@ public final class NotesStore: ObservableObject {
     /// How much work turning the password into a key takes. Tests lower it to stay quick.
     public var passwordIterations = NoteVault.defaultIterations
 
+    /// True when this store only reads the library, as the helper for AI agents does: it never
+    /// writes the notes file, its backup or anything else.
+    public let isReadOnly: Bool
+
     public init(
         fileURL: URL,
         saveDelay: TimeInterval = 0.6,
         now: @escaping () -> Date = Date.init,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        readOnly: Bool = false
     ) {
         self.fileURL = fileURL
         self.saveDelay = saveDelay
         self.now = now
         self.calendar = calendar
+        self.isReadOnly = readOnly
 
         let fm = FileManager.default
         let dir = fileURL.deletingLastPathComponent()
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !readOnly { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
 
         var loaded = Library()
         var isNew = false
@@ -118,11 +124,21 @@ public final class NotesStore: ObservableObject {
         if fm.fileExists(atPath: fileURL.path) {
             do {
                 loaded = try LibraryCoding.decode(try Data(contentsOf: fileURL))
+                if readOnly { throw ReadOnlyLoaded() }
                 // Keep the last file that loaded cleanly, in case a later save goes wrong.
                 let backup = dir.appendingPathComponent("notes.backup.json")
                 try? fm.removeItem(at: backup)
                 try? fm.copyItem(at: fileURL, to: backup)
+            } catch is ReadOnlyLoaded {
+                // Loaded for reading only: no backup is made.
             } catch {
+                if readOnly {
+                    problem = "Your notes file could not be read. (\(error.localizedDescription))"
+                    self.library = loaded
+                    self.isNewLibrary = false
+                    self.lastError = problem
+                    return
+                }
                 // Never overwrite a file we could not read: set it aside and start empty.
                 let aside = dir.appendingPathComponent("notes.unreadable-\(Int(now().timeIntervalSince1970)).json")
                 try? fm.moveItem(at: fileURL, to: aside)
@@ -138,7 +154,10 @@ public final class NotesStore: ObservableObject {
 
     // MARK: Saving
 
+    private struct ReadOnlyLoaded: Error {}
+
     private func scheduleSave() {
+        guard !isReadOnly else { return }
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.saveNow() }
         pendingSave = work
@@ -152,6 +171,7 @@ public final class NotesStore: ObservableObject {
     }
 
     private func saveNow() {
+        guard !isReadOnly else { return }
         pendingSave?.cancel()
         pendingSave = nil
         do {

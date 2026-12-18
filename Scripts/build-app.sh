@@ -10,10 +10,14 @@ swift build -c release
 APP="build/MyNotes.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$(swift build -c release --show-bin-path)/MyNotes" "$APP/Contents/MacOS/MyNotes"
+BIN="$(swift build -c release --show-bin-path)"
+cp "$BIN/MyNotes" "$APP/Contents/MacOS/MyNotes"
+# The helper AI agents on this Mac use to search and read notes (read-only).
+cp "$BIN/mynotes-mcp" "$APP/Contents/MacOS/mynotes-mcp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 # Signed for this Mac only ("ad hoc"), which is enough to run it locally.
+codesign --force --sign - "$APP/Contents/MacOS/mynotes-mcp"
 codesign --force --sign - "$APP"
 echo "Built $APP"
 

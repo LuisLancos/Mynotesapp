@@ -37,6 +37,31 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 - **Import from Mini Note** — brings in notes from Mini Note / Mini Note Pro with their dates and stars.
 - **File reader** — Markdown, code, JSON, `.env` and other text files open inside the notes panel to read, edit and save, with a preview for Markdown and syntax colours for code. The sidebar's **External Files** section lists the files that are open and the ones opened lately. A text file attached to a note opens here too. Opening a picture, video or other file starts a note about it instead.
 
+## AI agents on this Mac
+
+Agents running on this Mac can search the notes and read them, with everything in them. This works with Claude Desktop, Claude Code, CortexOS and any other agent that speaks MCP (the Model Context Protocol).
+
+- **Turn it on**: in the gear menu, choose **AI Agents on This Mac → Let AI Agents Read My Notes**. It is off until you turn it on.
+- **Tools agents get**:
+  - `search_notes`: the same search as the app, with `title:`, `date:` and the rest, best match first.
+  - `read_note`: one note in full. Its text has each attachment shown where it sits. Pictures come with the words found in them, and videos with their length and a frame. Up to 6 pictures and 3 video frames come as images. Files, links and emails come with their paths, addresses and comments.
+  - `get_attachment`: one attachment in full. A picture comes at full size, a video as four frames. PDFs, Word and RTF documents and text or code files come as their text, and a folder as a list of what is in it.
+  - `list_tasks`: tasks note by note, with each task's line, due date and whether it is late. It can be limited to VIP and starred notes or to a search, and can show open tasks, done tasks or both.
+- **Changes, when you allow them**: with **Let AI Agents Add Notes and Edit Tasks** turned on (it is off until you turn it on), agents also get these tools:
+  - `add_task`: adds a task after the note's last task.
+  - `update_task`: ticks or unticks a task, changes its words, or sets or removes its due date. It takes the task's current words too, so a note that changed meanwhile is never edited in the wrong place.
+  - `create_note`: makes a new note, optionally under an existing topic and starred.
+  - `append_to_note`: adds text at the end of a note.
+
+  Changes are made by the app itself, through a socket in the notes folder that only your user account can open. They show at once in an open note and cannot clash with your typing.
+- **What is never shared or changed**: encrypted notes (not even their titles) and the Trash.
+- **Only this Mac, only while MyNotes is open**:
+  - Claude Desktop and Claude Code start the helper `MyNotes.app/Contents/MacOS/mynotes-mcp` themselves and talk to it over stdin and stdout.
+  - CortexOS connects to an address. While sharing is on, MyNotes runs the helper on `http://127.0.0.1:47823/mcp`. It listens on 127.0.0.1 only, refuses requests from web pages, and every request must carry the access key as `Authorization: Bearer <key>`.
+  - The address goes away when MyNotes quits. The helper Claude starts asks the app before every answer, and refuses while MyNotes is closed.
+- **Connecting**: the menu's **Copy Setup for Claude Code / Claude Desktop / CortexOS** items copy what to paste, and **Copy Access Key** copies the key. For CortexOS, add the copied server entry with `/mcp add` or under `mcp_servers.servers`, and store the key as the secret `MYNOTES_ACCESS_KEY`. **Make a New Access Key** replaces the key.
+- **Which agents can see images**: Claude receives pictures and video frames as images. CortexOS keeps only the text of tool results today, so it gets the words read from pictures, the descriptions and the file paths.
+
 ## Shortcuts
 
 | Keys | What happens |
@@ -82,4 +107,5 @@ Deleted notes wait in the Trash for 30 days. A disappearing note goes to the Tra
 ## Layout of the code
 
 - `Sources/MyNotesCore` — notes, storage, search (`SearchQuery.swift` reads the search field, `NotesStore` ranks the results), tasks (`Tasks.swift`), encryption, expiry, export, the Mini Note importer, the Markdown renderer and the syntax highlighter. No interface code; covered by the tests.
+- `Sources/MyNotesAgent` and `Sources/mynotes-mcp` — the read-only helper for AI agents: MCP over stdio and over HTTP on 127.0.0.1, search, reading notes and their attachments (pictures, video frames, PDF and document text, words in pictures).
 - `Sources/MyNotes` — the menu bar panel (`Views/`), the file reader (`Reader/`) and the app wiring.

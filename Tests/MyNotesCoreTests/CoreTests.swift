@@ -1319,6 +1319,122 @@ final class FocusedSearchAndTaskTests: XCTestCase {
     }
 }
 
+final class AgentEditTests: XCTestCase {
+    private var dir: URL!
+    private var calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        return c
+    }()
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("mynotes-edits-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func makeStore() -> NotesStore {
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10))!
+        return NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60, now: { now }, calendar: calendar)
+    }
+
+    func testAddingTasks() throws {
+        let store = makeStore()
+        let plan = store.createNote(text: "Plan\nIntro\n- [ ] First\n  - [x] Second\n\nNotes after the list")
+        let task = try store.agentAddTask(to: plan, text: "- [ ] Third\nwith a break", due: "tomorrow")
+        XCTAssertEqual(task.line, 4)
+        XCTAssertEqual(task.text, "Third with a break")
+        XCTAssertEqual(store.note(plan)?.text, "Plan\nIntro\n- [ ] First\n  - [x] Second\n  - [ ] Third with a break due:2026-12-19\n\nNotes after the list",
+                       "after the last task, indented like it, with the date written plainly")
+        let plain = store.createNote(text: "Shopping\nmilk\n\n")
+        try store.agentAddTask(to: plain, text: "Eggs")
+        XCTAssertEqual(store.note(plain)?.text, "Shopping\nmilk\n- [ ] Eggs")
+        XCTAssertThrowsError(try store.agentAddTask(to: plain, text: "  "))
+        XCTAssertThrowsError(try store.agentAddTask(to: plain, text: "Later", due: "someday")) { error in
+            XCTAssertTrue("\(error)".contains("not a date"))
+        }
+        // Saved at once, for agents reading the file.
+        let onDisk = try LibraryCoding.decode(Data(contentsOf: dir.appendingPathComponent("notes.json")))
+        XCTAssertTrue(onDisk.notes.contains { $0.text.contains("- [ ] Eggs") })
+    }
+
+    func testChangingTasks() throws {
+        let store = makeStore()
+        let card = Reference(kind: .web, title: "Venue", location: "https://example.com")
+        let plan = store.createNote(text: "Plan\n1. [ ] Book the venue \(ReferenceMarks.mark(card.id)) due:20/12\n- [ ] Invite people")
+        store.addReference(card, to: plan)
+        var task = try store.agentUpdateTask(in: plan, line: 1, expected: "Book the venue", done: true)
+        XCTAssertTrue(task.done)
+        XCTAssertEqual(store.note(plan)?.text.components(separatedBy: "\n")[1], "1. [x] Book the venue \(ReferenceMarks.mark(card.id)) due:2026-12-20",
+                       "the number, the card and the date stay")
+        task = try store.agentUpdateTask(in: plan, line: 2, text: "Invite the team", due: "2027-01-05")
+        XCTAssertEqual(task.text, "Invite the team")
+        XCTAssertEqual(store.note(plan)?.text.components(separatedBy: "\n")[2], "- [ ] Invite the team due:2027-01-05")
+        try store.agentUpdateTask(in: plan, line: 2, due: "")
+        XCTAssertEqual(store.note(plan)?.text.components(separatedBy: "\n")[2], "- [ ] Invite the team", "an empty date removes it")
+        try store.agentUpdateTask(in: plan, line: 1, done: false)
+        XCTAssertTrue(store.note(plan)?.text.contains("1. [ ] Book the venue") == true)
+
+        XCTAssertThrowsError(try store.agentUpdateTask(in: plan, line: 0, done: true), "the title is not a task")
+        XCTAssertThrowsError(try store.agentUpdateTask(in: plan, line: 9, done: true))
+        XCTAssertThrowsError(try store.agentUpdateTask(in: plan, line: 2, expected: "Order food", done: true)) { error in
+            XCTAssertTrue("\(error)".contains("has changed"))
+        }
+        XCTAssertFalse(store.note(plan)?.text.contains("[x] Invite") == true, "nothing changed after a refusal")
+    }
+
+    func testNotesAndWhatIsOffLimits() throws {
+        let store = makeStore()
+        let work = store.addTopic(name: "Work")
+        let made = try store.agentCreateNote(title: "Call notes\nignored break", body: "- [ ] Follow up", topic: "work", starred: true)
+        let note = try XCTUnwrap(store.note(made.id))
+        XCTAssertEqual(note.text, "Call notes ignored break\n- [ ] Follow up")
+        XCTAssertEqual(note.topicIDs, [work])
+        XCTAssertEqual(made.filed, "Work")
+        XCTAssertTrue(note.starred)
+        let loose = try store.agentCreateNote(title: "Loose", topic: "Nowhere")
+        XCTAssertNil(loose.filed)
+        XCTAssertThrowsError(try store.agentCreateNote(title: "  "))
+
+        try store.agentAppend(to: made.id, text: "Summary: all agreed.")
+        XCTAssertEqual(store.note(made.id)?.text, "Call notes ignored break\n- [ ] Follow up\n\nSummary: all agreed.")
+
+        let secret = store.createNote(text: "Secret\n- [ ] hidden")
+        store.passwordIterations = 1_000
+        XCTAssertTrue(store.createVault(password: "pw"))
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        XCTAssertThrowsError(try store.agentAddTask(to: secret, text: "x"), "not even while it is unlocked")
+        XCTAssertThrowsError(try store.agentAppend(to: secret, text: "x"))
+        let old = store.createNote(text: "Old\n- [ ] thing")
+        store.trash([old])
+        XCTAssertThrowsError(try store.agentUpdateTask(in: old, line: 1, done: true))
+        XCTAssertThrowsError(try store.agentAddTask(to: UUID(), text: "x"))
+    }
+
+    func testReadOnlyStoreWritesNothing() throws {
+        let store = makeStore()
+        _ = store.createNote(text: "Kept")
+        store.flush()
+        let file = dir.appendingPathComponent("notes.json")
+        let before = try Data(contentsOf: file)
+        let reader = NotesStore(fileURL: file, saveDelay: 0, readOnly: true)
+        XCTAssertEqual(reader.library.notes.count, 1)
+        _ = reader.createNote(text: "Not saved")
+        reader.flush()
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("notes.backup.json").path))
+        let access = AgentAccess(enabled: true)
+        try access.save(to: dir)
+        XCTAssertEqual(AgentAccess.load(from: dir), access)
+        XCTAssertFalse(access.canWrite, "changes are off until turned on")
+        try Data(#"{"enabled":true,"port":1,"token":"t"}"#.utf8).write(to: dir.appendingPathComponent(AgentAccess.fileName))
+        XCTAssertEqual(AgentAccess.load(from: dir)?.canWrite, false, "a file from before changes existed still reads")
+    }
+}
+
 final class RealLibrarySearchTests: XCTestCase {
     /// Times search on a real library when MYNOTES_LIBRARY points at a copy of notes.json; skipped otherwise.
     /// Prints counts and timings only, never what the notes say.
