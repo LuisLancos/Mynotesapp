@@ -14,9 +14,7 @@ enum LinkMetadata {
               let match = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
               let range = Range(match.range(at: 1), in: html)
         else { return nil }
-        let title = HTMLEntities.decode(String(html[range]))
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+        let title = WebText.cleanTitle(HTMLEntities.decode(String(html[range])))
         return title.isEmpty ? nil : String(title.prefix(200))
     }
 }

@@ -1319,6 +1319,40 @@ final class FocusedSearchAndTaskTests: XCTestCase {
     }
 }
 
+final class FoundInTestingTests: XCTestCase {
+    func testHasOperator() {
+        let query = SearchQuery.parse("has:picture -has:video budget")
+        XCTAssertEqual(query.has, [[.picture]])
+        XCTAssertEqual(query.hasNot, [[.video]])
+        XCTAssertEqual(query.positiveTerms.map(\.text), ["budget"])
+        XCTAssertEqual(SearchQuery.parse("has:tasks").tasks, .any)
+        XCTAssertFalse(SearchQuery.parse("has:nonsense").problems.isEmpty)
+        XCTAssertTrue(SearchQuery.parse("has:file").has.first?.contains(.pdf) == true)
+
+        let store = NotesStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"), saveDelay: 60)
+        let pics = store.createNote(text: "Trip\nphotos")
+        store.addReference(Reference(kind: .file, title: "beach.jpg", location: "/tmp/beach.jpg"), to: pics)
+        let link = store.createNote(text: "Reading\nlist")
+        store.addReference(Reference(kind: .web, title: "Article", location: "https://example.com"), to: link)
+        let titles = { (q: String) in store.notes(filter: .all, query: SearchQuery.parse(q)).map(\.title).sorted() }
+        XCTAssertEqual(titles("has:picture"), ["Trip"])
+        XCTAssertEqual(titles("has:link"), ["Reading"])
+        XCTAssertFalse(titles("-has:picture").contains("Trip"))
+    }
+
+    func testASecondBulletIsNotPartOfATask() {
+        let tasks = Tasks.parse("- [ ] - Call the bank\n- [x] * Pay rent\n- [ ] Buy milk")
+        XCTAssertEqual(tasks.map(\.text), ["Call the bank", "Pay rent", "Buy milk"])
+    }
+
+    func testPageTitlesComeClean() {
+        XCTAssertEqual(WebText.cleanTitle("Docs <!-- --> | Site"), "Docs | Site")
+        XCTAssertEqual(WebText.cleanTitle("Docs !-- -- Home"), "Docs Home")
+        XCTAssertEqual(WebText.cleanTitle("A <b>bold</b> move"), "A bold move")
+        XCTAssertEqual(WebText.cleanTitle("Plain title"), "Plain title")
+    }
+}
+
 final class AgentEditTests: XCTestCase {
     private var dir: URL!
     private var calendar: Calendar = {

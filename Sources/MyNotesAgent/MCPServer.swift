@@ -195,8 +195,11 @@ public actor MCPServer {
         tasks and topic names; every word must be found. Narrow it with: title:word, body:word (text only), card:word (attachments), \
         topic:name, task:word; date:today, date:week, date:30d, date:dec, date:2026-11, date:18/12/2026, date:1/12..18/12, \
         date:>1/12 or date:<1/12 (when edited; dates are day first); created:… (same forms, when made); task:open, task:done, \
-        task:overdue, due:week. "Quoted words" stay together and -word leaves out notes that have it. \
-        An empty query lists the notes edited most recently.
+        task:overdue, due:week; has:picture, has:video, has:pdf, has:document, has:file, has:link, has:email, has:folder \
+        (notes holding that kind of attachment). "Quoted words" stay together and -word (or -has:…) leaves out notes that \
+        have it. card:word matches an attachment's title, address and comment, not its kind: use has: for kinds. \
+        Order: with words, best match first (title matches count most); with only operators or an empty query, the most \
+        recently edited first. An empty query lists the latest notes.
         """
 
     static let tools: [[String: Any]] = [
@@ -217,7 +220,7 @@ public actor MCPServer {
         [
             "name": "read_note",
             "title": "Read a note",
-            "description": "Gives one note in full: its title, dates, topics and tasks, its text with each attachment shown where it sits, and the list of attachments (pictures with the words found in them, videos with a frame and their length, PDFs, documents, folders, links, emails) with their ids, paths and comments. Up to 6 pictures and 3 video frames come with it as images.",
+            "description": "Gives one note in full: its title, dates, topics and tasks, its text with each attachment shown where it sits, and the list of attachments (pictures with the words found in them, videos with a frame and their length, PDFs, documents, folders, links, emails) with their ids, paths and comments. Up to 6 pictures and 3 video frames come with it as images; include_media: false gives a lighter answer with the words read from pictures but no images. Attachments are numbered in the order they sit in the text.",
             "inputSchema": [
                 "type": "object",
                 "properties": [

@@ -884,6 +884,11 @@ public final class NotesStore: ObservableObject {
     private func score(_ note: Note, _ query: SearchQuery, names allNames: Names, today: Date) -> Double? {
         if let range = query.edited, !range.contains(note.updatedAt) { return nil }
         if let range = query.created, !range.contains(note.createdAt) { return nil }
+        if !query.has.isEmpty || !query.hasNot.isEmpty {
+            let held = Set(note.references.map(\.attachmentKind))
+            if query.has.contains(where: { held.isDisjoint(with: $0) }) { return nil }
+            if query.hasNot.contains(where: { !held.isDisjoint(with: $0) }) { return nil }
+        }
         let item = searchable(note)
         if query.tasks != nil || query.due != nil {
             let open = item.tasks.filter { !$0.done }

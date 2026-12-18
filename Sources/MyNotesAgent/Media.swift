@@ -1,45 +1,11 @@
 import AppKit
 import AVFoundation
 import Foundation
+import MyNotesCore
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 import Vision
-
-/// What a note's card points to, as an agent is told about it.
-public enum AttachmentKind: String {
-    case picture, video, audio, pdf, text, document, file, folder, link, email
-
-    public var label: String {
-        switch self {
-        case .picture: return "Picture"
-        case .video: return "Video"
-        case .audio: return "Audio"
-        case .pdf: return "PDF"
-        case .text: return "Text file"
-        case .document: return "Document"
-        case .file: return "File"
-        case .folder: return "Folder"
-        case .link: return "Link"
-        case .email: return "Email"
-        }
-    }
-
-    public static func of(path: String) -> AttachmentKind {
-        let ext = (path as NSString).pathExtension.lowercased()
-        if ["env", "md", "markdown", "txt", "log", "csv", "tsv", "yaml", "yml", "toml", "ini", "conf", "json", "xml", "sql", "sh", "py", "swift", "js", "ts", "tsx", "jsx", "java", "kt", "go", "rs", "rb", "php", "c", "h", "cpp", "hpp", "cs", "css", "scss", "html", "htm", "hujson", "ipynb"].contains(ext) {
-            return .text
-        }
-        if ["rtf", "rtfd", "doc", "docx", "odt", "webarchive"].contains(ext) { return .document }
-        guard let type = UTType(filenameExtension: ext) else { return .file }
-        if type.conforms(to: .image) { return .picture }
-        if type.conforms(to: .movie) || type.conforms(to: .video) { return .video }
-        if type.conforms(to: .audio) { return .audio }
-        if type.conforms(to: .pdf) { return .pdf }
-        if type.conforms(to: .text) || type.conforms(to: .sourceCode) { return .text }
-        return .file
-    }
-}
 
 /// Reads pictures, videos and documents for agents: pictures made small enough to send, frames
 /// from videos, the words in pictures and PDFs. Nothing here writes anything.

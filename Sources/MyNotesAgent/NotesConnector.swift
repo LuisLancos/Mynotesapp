@@ -72,7 +72,10 @@ public final class NotesConnector {
         guard let store = current() else { return .error("No notes were found on this Mac.") }
         let limit = max(1, min(limit, 50))
         let query = SearchQuery.parse(text, now: store.now(), calendar: store.calendar)
-        let found = store.notes(filter: .all, query: query).filter(Self.shareable)
+        var found = store.notes(filter: .all, query: query).filter(Self.shareable)
+        // With no words to rank by, the newest first: the app's own order puts VIP notes on top,
+        // which agents asking for recent notes do not expect.
+        if query.positiveTerms.isEmpty { found.sort { $0.updatedAt > $1.updatedAt } }
         var lines: [String] = []
         if !query.problems.isEmpty { lines.append("Note: " + query.problems.joined(separator: " ")) }
         if found.isEmpty {
@@ -97,7 +100,7 @@ public final class NotesConnector {
                 }
                 lines.append("   found in the \(place): “\(match.line)”")
             } else if !note.preview.isEmpty {
-                lines.append("   begins: “\(note.preview)”")
+                lines.append("   begins: “\(Redact.preview(note.preview))”")
             }
             let holds = contents(of: note)
             if !holds.isEmpty { lines.append("   holds: " + holds) }
@@ -134,13 +137,18 @@ public final class NotesConnector {
         }.joined(separator: ", ")
     }
 
-    private func kind(of ref: Reference) -> AttachmentKind {
-        switch ref.kind {
-        case .web: return .link
-        case .email: return .email
-        case .folder: return .folder
-        case .file: return AttachmentKind.of(path: ref.location)
+    private func kind(of ref: Reference) -> AttachmentKind { ref.attachmentKind }
+
+    /// The note's attachments in the order they sit in its text; any without a place come last.
+    private func ordered(_ note: Note) -> [Reference] {
+        let byID = Dictionary(note.references.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<UUID>()
+        var out: [Reference] = []
+        for id in ReferenceMarks.ids(in: note.placedText) where !seen.contains(id) {
+            if let ref = byID[id] { out.append(ref); seen.insert(id) }
         }
+        out += note.references.filter { !seen.contains($0.id) }
+        return out
     }
 
     // MARK: Reading a note
@@ -166,7 +174,7 @@ public final class NotesConnector {
         var text = ["# \(note.title)", "", "id: \(note.id.uuidString)", details(of: note, in: store).joined(separator: " · ")]
         if let expires = note.expiresAt { text.append("disappears: \(Self.date(expires))") }
 
-        let refs = note.references
+        let refs = ordered(note)
         let numbers = Dictionary(uniqueKeysWithValues: refs.enumerated().map { ($1.id, $0 + 1) })
         text.append("")
         text.append("---")
@@ -206,7 +214,7 @@ public final class NotesConnector {
                     entry.append("   (the message itself stays in Mail; only its subject is here)")
                 case .file, .folder:
                     let path = resolved.url?.path ?? ref.location
-                    entry.append("   path: \(path)")
+                    entry.append("   path: \(Redact.path(path))")
                     if !resolved.exists {
                         entry.append("   (the file is no longer there)")
                     } else if let url = resolved.url {
@@ -296,7 +304,8 @@ public final class NotesConnector {
         let whose = scope == .important ? " in VIP and starred notes" : ""
         guard !epics.isEmpty else { return ToolResult([.text("No \(which)tasks\(whose)\(text.isEmpty ? "" : " in notes matching “\(text)”").")]) }
         let shown = epics.prefix(max(1, min(limit, 100)))
-        var lines = ["\(count) \(which)task\(count == 1 ? "" : "s")\(late > 0 ? " (\(late) late)" : "") in \(epics.count) note\(epics.count == 1 ? "" : "s")\(whose)\(epics.count > shown.count ? ", showing \(shown.count) notes" : ""):"]
+        let lateWords = state == .done ? "" : (late > 0 ? " (\(late) late)" : " (none late)")
+        var lines = ["\(count) \(which)task\(count == 1 ? "" : "s")\(lateWords) in \(epics.count) note\(epics.count == 1 ? "" : "s")\(whose)\(epics.count > shown.count ? ", showing \(shown.count) notes" : ""):"]
         for epic in shown {
             lines.append("")
             var head = "\(epic.note.title) — id \(epic.note.id.uuidString) · \(epic.progress.done) of \(epic.progress.total) done"
@@ -332,12 +341,13 @@ public final class NotesConnector {
             return .error("There is no note with the id “\(noteID)” that can be shared.")
         }
         let wanted = attachmentID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let refs = ordered(note)
         let index: Int? = {
-            if let n = Int(wanted), n >= 1, n <= note.references.count { return n - 1 }
-            return note.references.firstIndex { $0.id.uuidString.lowercased() == wanted || (wanted.count >= 6 && $0.id.uuidString.lowercased().hasPrefix(wanted)) }
+            if let n = Int(wanted), n >= 1, n <= refs.count { return n - 1 }
+            return refs.firstIndex { $0.id.uuidString.lowercased() == wanted || (wanted.count >= 6 && $0.id.uuidString.lowercased().hasPrefix(wanted)) }
         }()
         guard let index else { return .error("That note has no attachment “\(attachmentID)”. read_note lists them.") }
-        let ref = note.references[index]
+        let ref = refs[index]
         let kind = self.kind(of: ref)
         var head = ["\(kind.label) \(index + 1) of “\(note.title)”: \(Self.name(of: ref))"]
         let comment = ref.comment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -359,11 +369,11 @@ public final class NotesConnector {
         case .file, .folder:
             let resolved = ReferenceFactory.resolve(ref)
             guard resolved.exists, let url = resolved.url else {
-                head.append("path: \(ref.location)")
+                head.append("path: \(Redact.path(ref.location))")
                 head.append("(The file is no longer there.)")
                 return ToolResult([.text(head.joined(separator: "\n"))], isError: true)
             }
-            head.append("path: \(url.path)")
+            head.append("path: \(Redact.path(url.path))")
             if let size = Media.size(ofFileAt: url), ref.kind == .file { head.append("size: \(size)") }
             switch kind {
             case .folder:
@@ -434,7 +444,7 @@ public final class NotesConnector {
     }
 
     private static func name(of ref: Reference) -> String {
-        let title = ref.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = ref.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { return title }
         return ref.kind == .file || ref.kind == .folder ? (ref.location as NSString).lastPathComponent : ref.location
     }

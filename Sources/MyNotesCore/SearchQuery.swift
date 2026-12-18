@@ -36,6 +36,10 @@ public struct SearchQuery: Equatable {
     /// Notes with an open task due in this time.
     public var due: Range<Date>?
     public var tasks: TaskState?
+    /// has:picture, has:video…: each entry is the kinds of attachment of which the note must hold one.
+    public var has: [Set<AttachmentKind>] = []
+    /// -has:…: kinds of attachment the note must not hold.
+    public var hasNot: [Set<AttachmentKind>] = []
     /// Parts of the search that could not be understood, said in words for the person searching.
     public var problems: [String] = []
 
@@ -47,7 +51,26 @@ public struct SearchQuery: Equatable {
     }
 
     public var isEmpty: Bool {
-        terms.isEmpty && edited == nil && created == nil && due == nil && tasks == nil
+        terms.isEmpty && edited == nil && created == nil && due == nil && tasks == nil && has.isEmpty && hasNot.isEmpty
+    }
+
+    /// The kinds of attachment a has: word stands for. Nil when it names none.
+    public static func attachmentKinds(_ word: String) -> Set<AttachmentKind>? {
+        let files: Set<AttachmentKind> = [.picture, .video, .audio, .pdf, .document, .text, .file]
+        switch word.lowercased() {
+        case "picture", "pictures", "image", "images", "photo", "photos", "screenshot", "screenshots", "pic", "pics": return [.picture]
+        case "video", "videos", "movie", "movies", "film": return [.video]
+        case "audio", "sound", "sounds", "recording", "recordings", "voice": return [.audio]
+        case "pdf", "pdfs": return [.pdf]
+        case "document", "documents", "doc", "docs", "word", "rtf": return [.document]
+        case "text", "code", "markdown", "md": return [.text]
+        case "file", "files", "attachment", "attachments": return files
+        case "folder", "folders", "directory": return [.folder]
+        case "link", "links", "web", "url", "urls", "page", "pages", "website": return [.link]
+        case "email", "emails", "mail", "message", "messages": return [.email]
+        case "card", "cards", "reference", "references", "anything": return Set(AttachmentKind.allCases)
+        default: return nil
+        }
     }
 
     /// The words to look for, as opposed to dates and other limits. Results are ranked by these.
@@ -83,7 +106,7 @@ public struct SearchQuery: Equatable {
             var value = body
             if !token.quotedWhole, let colon = body.firstIndex(of: ":") {
                 let name = body[..<colon].lowercased()
-                if fieldNames[name] != nil || ["date", "edited", "modified", "updated", "created", "task", "tasks", "todo", "due"].contains(name) {
+                if fieldNames[name] != nil || ["date", "edited", "modified", "updated", "created", "task", "tasks", "todo", "due", "has"].contains(name) {
                     key = name
                     value = String(body[body.index(after: colon)...])
                 }
@@ -101,6 +124,14 @@ public struct SearchQuery: Equatable {
                     if key == "created" { query.created = range } else { query.edited = range }
                 } else {
                     query.problems.append("“\(value)” isn’t a date MyNotes understands. Try today, yesterday, week, month, 7d, 18/12/2026, 2026-12 or 1/12..18/12.")
+                }
+            case "has":
+                if ["task", "tasks", "todo", "todos"].contains(value.lowercased()) {
+                    if !negated { query.tasks = .any }
+                } else if let kinds = Self.attachmentKinds(value) {
+                    if negated { query.hasNot.append(kinds) } else { query.has.append(kinds) }
+                } else {
+                    query.problems.append("“has:\(value)” isn’t something MyNotes knows. Try has:picture, has:video, has:pdf, has:document, has:file, has:link, has:email or has:folder.")
                 }
             case "due":
                 if value.lowercased() == "overdue" {

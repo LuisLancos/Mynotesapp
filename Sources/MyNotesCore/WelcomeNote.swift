@@ -22,6 +22,7 @@ public enum WelcomeNote {
         - **title:budget** — only in titles. **body:budget** — only in the text of notes. **card:** — in cards. **topic:** — in topic and group names. **task:** — in tasks.
         - **date:today**, **date:week**, **date:30d**, **date:dec**, **date:18/12/2026**, **date:1/12..18/12** — edited on that day or in that span. **created:** works the same way for the day a note was made. **date:>1/12** means after, **date:<1/12** before.
         - **task:open**, **task:done**, **task:overdue** — notes with such tasks. **due:week** — tasks due this week.
+        - **has:picture**, **has:video**, **has:pdf**, **has:document**, **has:file**, **has:link**, **has:email**, **has:folder** — notes holding that kind of card. **-has:picture** leaves them out.
         - **"two words"** keeps words together, and **-word** leaves out notes that have it.
 
         ## Tasks
@@ -88,7 +89,7 @@ public enum WelcomeNote {
 
         **What agents can do**
 
-        - **search_notes** — the same search as the app, with title:, body:, date: and the rest.
+        - **search_notes** — the same search as the app, with title:, body:, date:, has: and the rest.
         - **read_note** — a whole note, with its attachments in place.
         - **get_attachment** — one picture, video, PDF, document, folder or link in full.
         - **list_tasks** — tasks note by note, late ones first.
@@ -127,6 +128,7 @@ public enum WelcomeNote {
         "9b0bd2033f67c2748dbc4553d432764c0ee3d7dc9ef57fcb9f664d11a9760921",
         "67eee66d9675859abc45aeedd08406eae28ae8541f8b1af63950cc3cab1c047e",
         "8429c82aa06e52df18c48f0807a5aa025859eab8c46bc88e7ca3e5533803da81",
+        "a326e535e4d7616c2426634aa40ce1d54d285f4c999e9b283e8af3e1667ad030",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

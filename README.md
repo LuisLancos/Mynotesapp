@@ -26,6 +26,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
   | `created:…` | made on that day or in that span (same forms as `date:`) |
   | `task:open`, `task:done`, `task:overdue` | with tasks to do, done, or late |
   | `due:week`, `due:20/12` | with tasks due then |
+  | `has:picture`, `has:video`, `has:pdf`, `has:document`, `has:file`, `has:link`, `has:email`, `has:folder` | holding that kind of card (`-has:` leaves them out) |
   | `"two words"`, `-draft`, `-title:old` | with the phrase; without the word |
 - **Tasks** — any checklist line (`- [ ] Call the bank`) is a task. Click its box, or press `⇧⌘U`, to tick it; Return starts the next one, and Return on an empty one ends the list. End a task with `due:20/12` (or `due:tomorrow`, `due:2027-01-15`) to give it a date. The list and the bottom of a note show how many tasks are done; late ones are red.
 - **Task board** — **Tasks** in the sidebar shows every task still to do, note by note: each note is an epic with a progress bar and its open tasks under it. It shows your VIP and starred notes, or all of them, can show done tasks too, and has its own filter. Tick a task there, or click it to open the note at that line.
@@ -43,7 +44,7 @@ Agents running on this Mac can search the notes and read them, with everything i
 
 - **Turn it on**: in the gear menu, choose **AI Agents on This Mac → Let AI Agents Read My Notes**. It is off until you turn it on.
 - **Tools agents get**:
-  - `search_notes`: the same search as the app, with `title:`, `date:` and the rest, best match first.
+  - `search_notes`: the same search as the app, with `title:`, `date:`, `has:` and the rest, best match first (newest first when there are no words to rank by). Previews hide email addresses and anything that looks like a password or key, and file paths start at `~`.
   - `read_note`: one note in full. Its text has each attachment shown where it sits. Pictures come with the words found in them, and videos with their length and a frame. Up to 6 pictures and 3 video frames come as images. Files, links and emails come with their paths, addresses and comments.
   - `get_attachment`: one attachment in full. A picture comes at full size, a video as four frames. PDFs, Word and RTF documents and text or code files come as their text, and a folder as a list of what is in it.
   - `list_tasks`: tasks note by note, with each task's line, due date and whether it is late. It can be limited to VIP and starred notes or to a search, and can show open tasks, done tasks or both.

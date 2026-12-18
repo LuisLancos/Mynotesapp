@@ -211,6 +211,67 @@ final class AgentTests: XCTestCase {
         XCTAssertTrue(thrown.isError)
     }
 
+    func testWhatTheTestSessionFound() async throws {
+        let lib = try await makeLibrary()
+        let store = NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60)
+        // A VIP note edited long ago, and one with private details in its first line.
+        let old = store.createNote(text: "Old VIP\nfrom last year")
+        store.setVIP([old], true)
+        store.updateNote(old, touch: false) { $0.updatedAt = Date(timeIntervalSinceNow: -400 * 86_400) }
+        let login = store.createNote(text: "Logins\nme@example.com password: hunter2 key sk_live_51Hc9aZQ2fT7mWx3LpR8vN")
+        // Cards placed in the text in the opposite order to the list.
+        let placed = store.createNote(text: "Placed\nIntro")
+        let first = Reference(kind: .web, title: "Page <!-- --> One", location: "https://example.com/1")
+        let second = Reference(kind: .web, title: "Page Two", location: "https://example.com/2")
+        store.addReference(first, to: placed)
+        store.addReference(second, to: placed)
+        store.setText(placed, "Placed\nIntro\n\(ReferenceMarks.mark(second.id))\nthen\n\(ReferenceMarks.mark(first.id))")
+        store.flush()
+        let connector = NotesConnector(dataDirectory: dir)
+
+        // Newest first when there are no words to rank by, VIP or not.
+        let latest = connector.search("", limit: 50).text
+        let oldAt = try XCTUnwrap(latest.range(of: "Old VIP")), loginAt = try XCTUnwrap(latest.range(of: "Logins"))
+        XCTAssertLessThan(loginAt.lowerBound, oldAt.lowerBound, latest)
+
+        // Previews hide addresses and secrets.
+        XCTAssertFalse(latest.contains("me@example.com"), latest)
+        XCTAssertFalse(latest.contains("hunter2"))
+        XCTAssertFalse(latest.contains("sk_live_51Hc9aZQ2fT7mWx3LpR8vN"))
+        XCTAssertTrue(latest.contains("[email]"))
+        _ = login
+
+        // has: finds notes by what they hold.
+        XCTAssertTrue(connector.search("has:picture").text.contains("Launch material"))
+        XCTAssertTrue(connector.search("has:pdf").text.contains("Launch material"))
+        XCTAssertTrue(connector.search("has:video has:email").text.contains("Launch material"))
+        XCTAssertFalse(connector.search("has:picture").text.contains("Quarterly plan"))
+        XCTAssertFalse(connector.search("-has:link").text.contains("Launch material"))
+        XCTAssertTrue(connector.search("has:spaceship").text.contains("has:spaceship"), "an unknown kind is explained")
+
+        // Numbered where they sit in the text, titles without page leftovers.
+        let read = await connector.readNote("Placed").text
+        XCTAssertTrue(read.contains("[Link 1: Page Two]"), read)
+        XCTAssertTrue(read.contains("[Link 2: Page One]"), read)
+        XCTAssertFalse(read.contains("!--"))
+        let one = await connector.attachment(noteID: "Placed", attachmentID: "1")
+        XCTAssertTrue(one.text.contains("example.com/2"), one.text)
+
+        // Saying when nothing is late.
+        XCTAssertTrue(connector.tasks().text.contains("(none late)"), connector.tasks().text)
+        _ = lib
+    }
+
+    func testPathsAndPreviews() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        XCTAssertEqual(Redact.path(home + "/Documents/a.pdf"), "~/Documents/a.pdf")
+        XCTAssertEqual(Redact.path("/private" + home + "/x"), "~/x")
+        XCTAssertEqual(Redact.path("/Volumes/Disk/a.pdf"), "/Volumes/Disk/a.pdf")
+        XCTAssertEqual(Redact.preview("PIN 4321 for the door"), "PIN [hidden] for the door")
+        XCTAssertEqual(Redact.preview("Call Ana about the budget"), "Call Ana about the budget")
+        XCTAssertTrue(Redact.preview(String(repeating: "word ", count: 40)).hasSuffix("…"))
+    }
+
     func testReadingANoteWithEverythingInIt() async throws {
         let lib = try await makeLibrary()
         let before = try Data(contentsOf: dir.appendingPathComponent("notes.json"))
@@ -374,7 +435,7 @@ final class AgentTests: XCTestCase {
         }
 
         let open = text(try await tool("list_tasks", [:]))
-        XCTAssertTrue(open.contains("1 open task in 1 note"), open)
+        XCTAssertTrue(open.contains("1 open task (none late) in 1 note"), open)
         XCTAssertTrue(open.contains("Quarterly plan — id \(lib.plan.uuidString) · 1 of 2 done · starred"))
         XCTAssertTrue(open.contains("line 2: [ ] Book the venue — due 2026-12-20"), open)
         XCTAssertFalse(open.contains("Pick dates"), "done tasks only when asked")

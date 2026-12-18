@@ -63,6 +63,11 @@ public enum Tasks {
         let ns = line as NSString
         guard let match = pattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
         var body = ReferenceMarks.strip(ns.substring(with: match.range(at: 2))).trimmingCharacters(in: .whitespaces)
+        // "- [ ] - Call the bank": the second bullet is not part of the task's words.
+        for bullet in ["- ", "* ", "• ", "– "] where body.hasPrefix(bullet) {
+            body = String(body.dropFirst(bullet.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
         var due: Date?
         let bodyNS = body as NSString
         if let found = duePattern.firstMatch(in: body, range: NSRange(location: 0, length: bodyNS.length)),
