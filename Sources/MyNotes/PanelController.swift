@@ -13,6 +13,51 @@ final class NotesPanel: NSPanel {
     @objc func paste(_ sender: Any?) {
         if onPaste?() != true { NSSound.beep() }
     }
+
+    /// Called once the panel has been dragged to a new place.
+    var onMoved: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        // A press on the grab strip, or on the empty part of a bar, moves the panel for as long as
+        // the button is held. Done here rather than with performDrag, which does not move this kind of panel.
+        // hitTest takes a point in the coordinates of the view's superview, as the window itself does.
+        if event.type == .leftMouseDown, event.clickCount == 1, let content = contentView,
+           content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) is WindowDragArea.DragView {
+            if !isKeyWindow { makeKey() }
+            followPointer(from: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// Where the pointer was when this event happened, on the screen (origin bottom left).
+    private func screenPoint(of event: NSEvent) -> NSPoint {
+        if let location = event.cgEvent?.location, let top = NSScreen.screens.first?.frame.maxY {
+            return NSPoint(x: location.x, y: top - location.y)
+        }
+        return convertPoint(toScreen: event.locationInWindow)
+    }
+
+    private func followPointer(from down: NSEvent) {
+        let start = screenPoint(of: down)
+        let origin = frame.origin
+        var moved = false
+        while let event = nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+                                    inMode: .eventTracking, dequeue: true) {
+            let point = screenPoint(of: event)
+            var place = NSPoint(x: origin.x + point.x - start.x, y: origin.y + point.y - start.y)
+            // Keep the top of the panel on a screen, below the menu bar, so it can always be grabbed again.
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? screen {
+                place.y = min(place.y, screen.visibleFrame.maxY - frame.height)
+            }
+            if abs(place.x - frame.minX) >= 1 || abs(place.y - frame.minY) >= 1 {
+                setFrameOrigin(place)
+                moved = true
+            }
+            if event.type == .leftMouseUp { break }
+        }
+        if moved { onMoved?() }
+    }
 }
 
 /// Lets links and files be dropped on the menu bar icon: the panel opens under the pointer so the
@@ -112,6 +157,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.minSize = NSSize(width: 720, height: 420)
         panel.delegate = self
+        panel.onMoved = { [weak self] in self?.rememberPlace() }
 
         let host = NSHostingView(
             rootView: RootView()
@@ -264,9 +310,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// True while the app itself places the panel, so that only your own moves are remembered.
     private var placing = false
 
-    /// The panel was dragged by one of its bars, or resized by its left or bottom edge.
+    /// The panel was resized by its left or bottom edge, which moves it too.
     func windowDidMove(_ notification: Notification) {
-        guard !placing, panel.isVisible else { return }
+        guard !placing, panel.isVisible, !panel.inLiveResize else { return }
         rememberPlace()
     }
 

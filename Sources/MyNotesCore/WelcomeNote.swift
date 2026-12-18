@@ -6,7 +6,7 @@ public enum WelcomeNote {
     public static let text = """
         Welcome to MyNotes
 
-        Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line of a note is its title. Esc closes the panel, and the pin above the list keeps it open while you use other apps. Drag the panel by any of its top bars to put it where you like; it opens there from then on, and **Open Under the Menu Bar Icon Again** in the gear menu puts it back.
+        Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line of a note is its title. Esc closes the panel, and the pin above the list keeps it open while you use other apps. Drag the panel by the handle along its top edge to put it where you like; it opens there from then on, and **Open Under the Menu Bar Icon Again** in the gear menu puts it back.
 
         ## Organise your notes
 
@@ -84,6 +84,7 @@ public enum WelcomeNote {
         "7a0d8b462352770a0dafc130842641389940b52f1c7c91e884452d726e16e046",
         "e58a23f592aef0f77f897b1e2f33a6d2a4cbce061b23b7ba33983799dc8c6598",
         "9b0bd2033f67c2748dbc4553d432764c0ee3d7dc9ef57fcb9f664d11a9760921",
+        "67eee66d9675859abc45aeedd08406eae28ae8541f8b1af63950cc3cab1c047e",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

@@ -308,6 +308,7 @@ enum FeatureCheck {
         }
         var epic: UUID?
         var other: UUID?
+        var before = NSPoint.zero
         let defaults = UserDefaults.standard
         let savedPlace = defaults.string(forKey: "panelPlace")
         let savedScope = defaults.string(forKey: "taskScope")
@@ -328,8 +329,15 @@ enum FeatureCheck {
         step(1.2) {
             let width = panel.frame.width
             print("CHECK drag areas: listBarGap=\(hit(state.sidebarWidth + 7 + state.listWidth - 120, fromTop: 20)) editorBarGap=\(hit(width - 260, fromTop: 20)) searchField=\(hit(state.sidebarWidth + 120, fromTop: 20)) noteText=\(hit(width - 300, fromTop: 200))")
-            let before = panel.frame.origin
-            panel.setFrameOrigin(NSPoint(x: before.x - 140, y: before.y - 90))
+            before = panel.frame.origin
+            print("CHECK grab strip: \(hit(width / 2, fromTop: 6)) left=\(hit(40, fromTop: 6))")
+            // Hold the strip and drag 140 left and 90 down, the way a real drag arrives.
+            let grip = NSPoint(x: width / 2, y: panel.contentView!.bounds.height - 6)
+            drag(from: grip, to: NSPoint(x: grip.x - 140, y: grip.y - 90), in: panel)
+        }
+        step(1.0) {
+            let now = panel.frame.origin
+            print("CHECK dragged by the strip: dx=\(Int(now.x - before.x)) dy=\(Int(now.y - before.y))")
             print("CHECK moved: remembered=\(defaults.string(forKey: "panelPlace") != nil) settingShown=\(state.panelHasOwnPlace)")
             panelController.hide()
             panelController.show()

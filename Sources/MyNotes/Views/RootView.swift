@@ -19,6 +19,7 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            GrabStrip()
             if let problem = store.lastError {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
