@@ -29,8 +29,8 @@ public enum WelcomeNote {
 
         - **Write one** — start a line with "- [ ] ", or use the checklist button. Return starts the next task; Return on an empty one ends the list.
         - **Tick it** — click its box, or press ⇧⌘U on the line. A note shows how many of its tasks are done, in the list and at the bottom.
-        - **A date** — end a task with **due:20/12** (or due:tomorrow, due:2027-01-15). Late tasks are shown in red.
-        - **Tasks** in the sidebar shows every task still to do, note by note, as a board: each note is a project and its tasks are listed under it. It shows your VIP and starred notes, or all of them. Tick a task there, or click it to open the note at that line.
+        - **A date** — right-click a task → **Due Date**: Today, Tomorrow, Next Monday, In a Week, or Pick a Date… to choose on a calendar. **Remove Date** takes it away. You can also type it: end a task with **due:20/12** (or due:tomorrow, due:2027-01-15). The date is red once it has passed and orange on the day.
+        - **Tasks** in the sidebar shows every task still to do as a board. **By Note** lists them note by note: each note is a project and its tasks are listed under it. **By Date** lists them all together by when they are due: Late, Today, Tomorrow, This Week, Later, and No Date. It shows your VIP and starred notes, or all of them. Tick a task there, click it to open the note at that line, or click its calendar to give it a date or change it.
 
         ## Links, files and pictures inside a note
 
@@ -129,6 +129,7 @@ public enum WelcomeNote {
         "67eee66d9675859abc45aeedd08406eae28ae8541f8b1af63950cc3cab1c047e",
         "8429c82aa06e52df18c48f0807a5aa025859eab8c46bc88e7ca3e5533803da81",
         "a326e535e4d7616c2426634aa40ce1d54d285f4c999e9b283e8af3e1667ad030",
+        "6dd8b1dc08529081e02d649d2fd8129347e309f804257fa08cd40a1ac1e5bdbb",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

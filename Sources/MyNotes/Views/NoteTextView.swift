@@ -846,6 +846,114 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         super.mouseDown(with: event)
     }
 
+    // MARK: Due dates
+
+    /// Right-click on a task: a Due Date menu to give it a date, change it or take it away.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard isEditable, let layout = layoutManager, let container = textContainer else { return menu }
+        let point = convert(event.locationInWindow, from: nil)
+        let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let index = layout.characterIndexForGlyph(at: layout.glyphIndex(for: inContainer, in: container))
+        guard let item = dueDateItem(forLineAt: index) else { return menu }
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    /// The Due Date submenu for the task on the line holding `index`. Nil when that line is not a task.
+    func dueDateItem(forLineAt index: Int) -> NSMenuItem? {
+        let ns = string as NSString
+        guard index >= 0, index <= ns.length else { return nil }
+        let line = ns.lineRange(for: NSRange(location: min(index, ns.length), length: 0))
+        guard Tasks.isTask(ns.substring(with: line)) else { return nil }
+        let sub = NSMenu(title: "Due Date")
+        for choice in Tasks.quickDates() {
+            let item = NSMenuItem(title: "\(choice.label) — \(choice.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))",
+                                  action: #selector(setDueFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = DueChoice(line: line.location, date: choice.date)
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        let pick = NSMenuItem(title: "Pick a Date…", action: #selector(pickDueDate(_:)), keyEquivalent: "")
+        pick.target = self
+        pick.representedObject = DueChoice(line: line.location, date: nil)
+        sub.addItem(pick)
+        if Tasks.dueRange(inLine: ns.substring(with: line)) != nil {
+            let remove = NSMenuItem(title: "Remove Date", action: #selector(setDueFromMenu(_:)), keyEquivalent: "")
+            remove.target = self
+            remove.representedObject = DueChoice(line: line.location, date: nil)
+            sub.addItem(remove)
+        }
+        let item = NSMenuItem(title: "Due Date", action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
+        item.submenu = sub
+        return item
+    }
+
+    final class DueChoice: NSObject {
+        let line: Int
+        let date: Date?
+        init(line: Int, date: Date?) {
+            self.line = line
+            self.date = date
+        }
+    }
+
+    @objc func setDueFromMenu(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? DueChoice else { return }
+        setDue(choice.date, onLineAt: choice.line)
+    }
+
+    /// Gives the task on the line holding `index` a date, or takes its date away. It can be undone.
+    func setDue(_ date: Date?, onLineAt index: Int) {
+        let ns = string as NSString
+        guard index <= ns.length else { return }
+        let whole = ns.lineRange(for: NSRange(location: index, length: 0))
+        var line = whole
+        while line.length > 0, [10, 13].contains(ns.character(at: NSMaxRange(line) - 1)) { line.length -= 1 }
+        guard let edit = Tasks.dueEdit(date, onLine: ns.substring(with: line)) else { return }
+        // Only the date changes, so cards on the line keep their pictures.
+        let range = NSRange(location: line.location + edit.range.location, length: edit.range.length)
+        let change = (edit.replacement as NSString).length - range.length
+        let caret = selectedRange()
+        let keep = caret.location >= NSMaxRange(range)
+            ? NSRange(location: caret.location + change, length: caret.length)
+            : caret.location > range.location ? NSRange(location: range.location, length: 0) : caret
+        replace(range, with: edit.replacement, select: keep)
+        undoManager?.setActionName(date == nil ? "Remove Date" : "Set Date")
+    }
+
+    private var datePopover: NSPopover?
+
+    @objc func pickDueDate(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? DueChoice, let layout = layoutManager, let container = textContainer else { return }
+        let ns = string as NSString
+        let line = ns.lineRange(for: NSRange(location: min(choice.line, ns.length), length: 0))
+        let lineText = ns.substring(with: line)
+        var start = Date()
+        if let due = Tasks.dueRange(inLine: lineText) {
+            let token = (lineText as NSString).substring(with: due).trimmingCharacters(in: .whitespaces).dropFirst(4)
+            start = DateQuery.parse(String(token))?.lowerBound ?? start
+        }
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .clockAndCalendar
+        picker.datePickerElements = .yearMonthDay
+        picker.dateValue = start
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let host = DatePickerController(picker: picker) { [weak self, weak popover] date in
+            if let date { self?.setDue(date, onLineAt: choice.line) }
+            popover?.close()
+        }
+        popover.contentViewController = host
+        let glyphs = layout.glyphRange(forCharacterRange: line, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        datePopover = popover
+        popover.show(relativeTo: NSRect(x: rect.minX, y: rect.minY, width: min(rect.width, 200), height: rect.height), of: self, preferredEdge: .maxY)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // ⇧⌘U ticks or unticks the tasks on the selected lines, as in Apple Notes.
         if isEditable, window?.firstResponder === self,
@@ -948,6 +1056,37 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
     }
 }
 
+/// A calendar with Cancel and Set Date, shown in a popover from a task.
+final class DatePickerController: NSViewController {
+    private let picker: NSDatePicker
+    private let done: (Date?) -> Void
+
+    init(picker: NSDatePicker, done: @escaping (Date?) -> Void) {
+        self.picker = picker
+        self.done = done
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func loadView() {
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel(_:)))
+        cancel.keyEquivalent = "\u{1b}"
+        let set = NSButton(title: "Set Date", target: self, action: #selector(set(_:)))
+        set.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [cancel, set])
+        let stack = NSStackView(views: [picker, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .trailing
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view = stack
+    }
+
+    @objc private func cancel(_ sender: Any?) { done(nil) }
+    @objc private func set(_ sender: Any?) { done(picker.dateValue) }
+}
+
 enum NoteTextStyle {
     static let bodyFont = NSFont.systemFont(ofSize: 14)
     static let titleFont = NSFont.systemFont(ofSize: 18, weight: .semibold)
@@ -985,6 +1124,7 @@ enum NoteTextStyle {
     private static let doneTask = regex(#"^[ \t]*[-*] \[[xX]\] .*$"#, .anchorsMatchLines)
     private static let listMark = regex(#"^[ \t]*([-*+]|\d+\.)(?: \[[ xX]\])? "#, .anchorsMatchLines)
     private static let taskBox = regex(#"^[ \t]*(?:[-*+]|\d+\.) (\[[ xX]\]) "#, .anchorsMatchLines)
+    private static let openTaskLine = regex(#"^[ \t]*(?:[-*+]|\d+\.) \[ \] .*due:.*$"#, [.anchorsMatchLines, .caseInsensitive])
     private static let boxFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .semibold)
     private static let codeSpan = regex(#"`[^`\n]+`"#)
     private static let codeBlock = regex(#"^```[^\n]*\n[\s\S]*?^```[ \t]*$"#, .anchorsMatchLines)
@@ -1047,6 +1187,18 @@ enum NoteTextStyle {
                 guard let match else { return }
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range)
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
+            }
+            // A task's date stands out: red once it has passed, orange on the day.
+            openTaskLine?.enumerateMatches(in: text, range: full) { match, _, _ in
+                guard let match else { return }
+                let line = ns.substring(with: match.range)
+                guard let due = Tasks.dueRange(inLine: line) else { return }
+                let range = NSRange(location: match.range.location + due.location, length: due.length)
+                let word = (line as NSString).substring(with: due).trimmingCharacters(in: .whitespaces)
+                let today = Calendar.current.startOfDay(for: Date())
+                let day = DateQuery.parse(String(word.dropFirst(4)))?.lowerBound ?? today
+                let color: NSColor = day < today ? .systemRed : Calendar.current.isDate(day, inSameDayAs: today) ? .systemOrange : .secondaryLabelColor
+                storage.addAttribute(.foregroundColor, value: color, range: range)
             }
             for (regex, font) in [(bold, boldFont), (italic, italicFont)] {
                 regex?.enumerateMatches(in: text, range: full) { match, _, _ in

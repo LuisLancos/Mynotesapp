@@ -841,6 +841,14 @@ public final class NotesStore: ObservableObject {
         setText(noteID, text)
     }
 
+    /// Gives the task on a line of the note's text a due date, or takes its date away when `date` is nil.
+    public func setTaskDue(_ noteID: UUID, line: Int, to date: Date?) {
+        guard let note = note(noteID), !note.isConcealed, !note.isTrashed,
+              let text = Tasks.settingDue(date, line: line, in: note.text, now: now(), calendar: calendar),
+              text != note.text else { return }
+        setText(noteID, text)
+    }
+
     /// The folded names of each topic (with its group's name) and of each group.
     private var searchableNames: (topics: [UUID: String], groups: [UUID: String]) {
         var groups: [UUID: String] = [:]

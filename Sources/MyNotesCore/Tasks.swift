@@ -92,6 +92,73 @@ public enum Tasks {
         return progress
     }
 
+    // MARK: Due dates
+
+    /// What may follow a task's date at the end of its line: cards, as marks in the notes file or as
+    /// pictures in the editor, and spaces.
+    private static let tail = #"(?:[ \t]*(?:\[\[ref:[0-9A-Fa-f-]{36}\]\]|\x{FFFC}))*[ \t\r]*$"#
+    private static let dueOnLine = try! NSRegularExpression(pattern: #"[ \t]*\bdue:(\S+)(?="# + tail + ")", options: .caseInsensitive)
+    private static let tailOnLine = try! NSRegularExpression(pattern: tail)
+
+    /// Whether the line starts like a task: "- [ ] ", "1. [x] "…
+    public static func isTask(_ line: String) -> Bool {
+        line.range(of: #"^[ \t]*(?:[-*+]|\d+\.) \[[ xX]\] "#, options: .regularExpression) != nil
+    }
+
+    /// How a due date is written: "due:2026-12-21", which reads the same in every country.
+    public static func dueToken(for date: Date, calendar: Calendar = .current) -> String {
+        let day = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "due:%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+    }
+
+    /// Where a task line's due date is written, with the space before it. Nil when it has none.
+    public static func dueRange(inLine line: String, now: Date = Date(), calendar: Calendar = .current) -> NSRange? {
+        let ns = line as NSString
+        guard isTask(line),
+              let match = dueOnLine.matches(in: line, range: NSRange(location: 0, length: ns.length)).last,
+              DateQuery.parse(ns.substring(with: match.range(at: 1)), now: now, calendar: calendar) != nil
+        else { return nil }
+        return match.range
+    }
+
+    /// The smallest change to a task line that sets its due date to `date`, or takes it away when `date` is nil:
+    /// the part of the line to replace and what to put there. Cards on the line are never touched.
+    /// Nil when the line is not a task, or nothing needs to change.
+    public static func dueEdit(_ date: Date?, onLine line: String, now: Date = Date(), calendar: Calendar = .current) -> (range: NSRange, replacement: String)? {
+        guard isTask(line) else { return nil }
+        let ns = line as NSString
+        let old = dueRange(inLine: line, now: now, calendar: calendar)
+        guard let date else { return old.map { ($0, "") } }
+        let token = " " + dueToken(for: date, calendar: calendar)
+        if let old { return ns.substring(with: old) == token ? nil : (old, token) }
+        let at = tailOnLine.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))?.range.location ?? ns.length
+        return (NSRange(location: at, length: 0), token)
+    }
+
+    /// A task line with its due date set to `date`, or taken away when `date` is nil. Cards at the end
+    /// of the line stay at the end. Nil when the line is not a task.
+    public static func settingDue(_ date: Date?, onLine line: String, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard isTask(line) else { return nil }
+        guard let edit = dueEdit(date, onLine: line, now: now, calendar: calendar) else { return line }
+        return (line as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+    }
+
+    /// The text with the due date of the task on `line` set or taken away. Nil when that line is not a task.
+    public static func settingDue(_ date: Date?, line: Int, in text: String, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        var lines = text.components(separatedBy: "\n")
+        guard lines.indices.contains(line), let changed = settingDue(date, onLine: lines[line], now: now, calendar: calendar) else { return nil }
+        lines[line] = changed
+        return lines.joined(separator: "\n")
+    }
+
+    /// The dates offered first when giving a task a date: today, tomorrow, next Monday, in a week.
+    public static func quickDates(now: Date = Date(), calendar: Calendar = .current) -> [(label: String, date: Date)] {
+        let today = calendar.startOfDay(for: now)
+        let day = { (n: Int) in calendar.date(byAdding: .day, value: n, to: today) ?? today }
+        let monday = calendar.nextDate(after: today, matching: DateComponents(weekday: 2), matchingPolicy: .nextTime) ?? day(7)
+        return [("Today", today), ("Tomorrow", day(1)), ("Next Monday", monday), ("In a Week", day(7))]
+    }
+
     /// The text with the task on `line` ticked or unticked. Nil when that line is not a task.
     public static func toggling(line: Int, in text: String) -> String? {
         var lines = text.components(separatedBy: "\n")

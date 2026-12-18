@@ -40,6 +40,14 @@ final class AppState: ObservableObject {
     @Published var focusReferenceID: UUID?
     /// A line of a note to bring into view and put the cursor on, as when a task is clicked on the task board.
     @Published var revealLine: (note: UUID, line: Int)?
+
+    /// Leaves the task board (or any list) for a note, scrolled to a line of it when one is given.
+    func open(_ note: UUID, atLine line: Int?) {
+        filter = .all
+        search = ""
+        selection = [note]
+        if let line { revealLine = (note, line) }
+    }
     /// Pane sizes, set by dragging the dividers.
     @Published var sidebarWidth: CGFloat {
         didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth") }

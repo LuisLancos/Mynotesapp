@@ -8,6 +8,13 @@ enum TaskScope: String, CaseIterable, Identifiable {
     var label: String { self == .important ? "VIP & Starred" : "All Notes" }
 }
 
+/// How the task board lays tasks out: note by note, or by when they are due.
+enum TaskGrouping: String, CaseIterable, Identifiable {
+    case byNote, byDate
+    var id: String { rawValue }
+    var label: String { self == .byNote ? "By Note" : "By Date" }
+}
+
 /// Every task still to do, note by note: each note is an epic and its checklist lines are its tasks.
 /// Ticking a task here ticks it in the note.
 struct TaskBoardView: View {
@@ -15,6 +22,7 @@ struct TaskBoardView: View {
     @EnvironmentObject var state: AppState
     @AppStorage("taskScope") private var scope = TaskScope.important
     @AppStorage("taskShowDone") private var showDone = false
+    @AppStorage("taskGrouping") private var grouping = TaskGrouping.byNote
     @State private var filterText = ""
 
     struct Epic: Identifiable {
@@ -22,6 +30,45 @@ struct TaskBoardView: View {
         let tasks: [NoteTask]
         let progress: TaskProgress
         var id: UUID { note.id }
+    }
+
+    /// A task with the note it is in, for the board by date.
+    struct DatedTask: Identifiable {
+        let note: Note
+        let task: NoteTask
+        var id: String { "\(note.id.uuidString)-\(task.line)" }
+    }
+
+    /// The tasks of the board in sections by when they are due: late, today, tomorrow, this week, later,
+    /// with no date, and ticked ones last.
+    static func sections(of epics: [Epic], today: Date, calendar: Calendar) -> [(title: String, tasks: [DatedTask])] {
+        let day = { (n: Int) in calendar.date(byAdding: .day, value: n, to: today) ?? today }
+        let titles = ["Late", "Today", "Tomorrow", "This Week", "Later", "No Date", "Done"]
+        var buckets = Array(repeating: [DatedTask](), count: titles.count)
+        for epic in epics {
+            for task in epic.tasks {
+                let item = DatedTask(note: epic.note, task: task)
+                let bucket: Int
+                if task.done {
+                    bucket = 6
+                } else if let due = task.due.map(calendar.startOfDay) {
+                    bucket = due < today ? 0 : due == today ? 1 : due == day(1) ? 2 : due < day(7) ? 3 : 4
+                } else {
+                    bucket = 5
+                }
+                buckets[bucket].append(item)
+            }
+        }
+        for i in buckets.indices {
+            buckets[i].sort { a, b in
+                let x = a.task.due ?? .distantFuture, y = b.task.due ?? .distantFuture
+                if x != y { return x < y }
+                if a.note.vip != b.note.vip { return a.note.vip }
+                if a.note.id != b.note.id { return a.note.updatedAt > b.note.updatedAt }
+                return a.task.line < b.task.line
+            }
+        }
+        return titles.indices.filter { !buckets[$0].isEmpty }.map { (titles[$0], buckets[$0]) }
     }
 
     private func epics(today: Date) -> (epics: [Epic], lockedImportant: Int) {
@@ -71,8 +118,14 @@ struct TaskBoardView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(epics) { epic in
-                            EpicCard(epic: epic, today: today)
+                        if grouping == .byNote {
+                            ForEach(epics) { epic in
+                                EpicCard(epic: epic, today: today)
+                            }
+                        } else {
+                            ForEach(Self.sections(of: epics, today: today, calendar: store.calendar), id: \.title) { section in
+                                DateSection(title: section.title, tasks: section.tasks, today: today)
+                            }
                         }
                         if locked > 0 {
                             Text("\(locked) locked encrypted note\(locked == 1 ? " is" : "s are") not shown. Unlock to see \(locked == 1 ? "its" : "their") tasks.")
@@ -113,6 +166,13 @@ struct TaskBoardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+            Picker("Order", selection: $grouping) {
+                ForEach(TaskGrouping.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Show tasks note by note, or all together by when they are due")
             Picker("Notes", selection: $scope) {
                 ForEach(TaskScope.allCases) { Text($0.label).tag($0) }
             }
@@ -141,7 +201,7 @@ struct TaskBoardView: View {
                  ? (scope == .important ? "No open tasks in your VIP and starred notes" : "No open tasks")
                  : "No tasks match “\(filterText)”")
                 .foregroundStyle(.secondary)
-            Text("Write a task in any note as a checklist line: “- [ ] Call the bank”. Add “due:20/12” at the end to give it a date. Star a note, or make it VIP, to see its tasks here.")
+            Text("Write a task in any note as a checklist line: “- [ ] Call the bank”. Give it a date with the calendar button here, by right-clicking it in the note, or by ending it with “due:20/12”. Star a note, or make it VIP, to see its tasks here.")
                 .font(.callout)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -189,7 +249,7 @@ private struct EpicCard: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(epic.tasks, id: \.line) { task in
-                    row(task)
+                    TaskRow(note: epic.note, task: task, today: today, showNote: false)
                 }
             }
             .padding(.leading, 2)
@@ -204,10 +264,58 @@ private struct EpicCard: View {
         return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
-    private func row(_ task: NoteTask) -> some View {
+    private func open(line: Int?) {
+        state.open(epic.note.id, atLine: line)
+    }
+}
+
+/// The tasks due in one span of time, from every note, on the board by date.
+private struct DateSection: View {
+    let title: String
+    let tasks: [TaskBoardView.DatedTask]
+    let today: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(title == "Late" ? Color.red : title == "Today" ? Color.orange : Color.primary)
+                Text("\(tasks.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(tasks) { item in
+                    TaskRow(note: item.note, task: item.task, today: today, showNote: true)
+                }
+            }
+            .padding(.leading, 2)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
+    }
+}
+
+/// One task on the board: its box, its words, the note it is in when tasks from many notes are mixed,
+/// and its date, which can be set or changed here.
+private struct TaskRow: View {
+    let note: Note
+    let task: NoteTask
+    let today: Date
+    let showNote: Bool
+    @EnvironmentObject var store: NotesStore
+    @EnvironmentObject var state: AppState
+    @State private var picking = false
+    @State private var picked = Date()
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Button {
-                store.toggleTask(epic.note.id, line: task.line)
+                store.toggleTask(note.id, line: task.line)
             } label: {
                 Image(systemName: task.done ? "checkmark.square.fill" : "square")
                     .foregroundStyle(task.done ? Color.green : Color.secondary)
@@ -220,20 +328,111 @@ private struct EpicCard: View {
                 .foregroundStyle(task.done ? Color.secondary : Color.primary)
                 .lineLimit(2)
                 .contentShape(Rectangle())
-                .onTapGesture { open(line: task.line) }
+                .onTapGesture { state.open(note.id, atLine: task.line) }
                 .help("Open the note at this task")
             Spacer(minLength: 8)
-            if let due = task.due {
-                Label(dueText(due), systemImage: "calendar")
-                    .font(.caption)
-                    .foregroundStyle(!task.done && due < today ? Color.red : store.calendar.isDate(due, inSameDayAs: today) ? Color.orange : Color.secondary)
-                    .labelStyle(.titleAndIcon)
+            if showNote {
+                HStack(spacing: 3) {
+                    if note.vip { Image(systemName: "crown.fill").foregroundStyle(.orange) }
+                    if note.starred { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    Text(note.title).lineLimit(1)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 200, alignment: .trailing)
+                .contentShape(Rectangle())
+                .onTapGesture { state.open(note.id, atLine: nil) }
+                .help("Open “\(note.title)”")
             }
+            dateButton
         }
     }
 
-    private func dueText(_ date: Date) -> String {
-        let calendar = store.calendar
+    private var dateButton: some View {
+        Button {
+            picked = task.due ?? today
+            picking = true
+        } label: {
+            if let due = task.due {
+                Label(DueText.label(for: due, today: today, calendar: store.calendar), systemImage: "calendar")
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(!task.done && due < today ? Color.red
+                                     : store.calendar.isDate(due, inSameDayAs: today) ? Color.orange : Color.secondary)
+            } else {
+                Image(systemName: "calendar.badge.plus").foregroundStyle(.tertiary)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.caption)
+        .fixedSize()
+        .help(task.due == nil ? "Give this task a date" : "Change or remove the date")
+        .popover(isPresented: $picking, arrowEdge: .bottom) {
+            DueDatePicker(picked: $picked, hasDate: task.due != nil) { date in
+                store.setTaskDue(note.id, line: task.line, to: date)
+                picking = false
+            } cancel: {
+                picking = false
+            }
+            .environmentObject(store)
+        }
+    }
+}
+
+/// Quick dates, a calendar, and Remove Date: how a task gets its date on the board.
+private struct DueDatePicker: View {
+    @Binding var picked: Date
+    let hasDate: Bool
+    let choose: (Date?) -> Void
+    let cancel: () -> Void
+    @EnvironmentObject var store: NotesStore
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Tasks.quickDates(now: store.now(), calendar: store.calendar), id: \.label) { choice in
+                    Button {
+                        choose(choice.date)
+                    } label: {
+                        HStack {
+                            Text(choice.label)
+                            Spacer(minLength: 12)
+                            Text(choice.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 3)
+                }
+                if hasDate {
+                    Divider()
+                    Button("Remove Date", role: .destructive) { choose(nil) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                        .padding(.vertical, 3)
+                }
+            }
+            .frame(width: 170)
+            Divider()
+            VStack(alignment: .trailing, spacing: 8) {
+                DatePicker("Due", selection: $picked, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                HStack {
+                    Button("Cancel", action: cancel)
+                        .keyboardShortcut(.cancelAction)
+                    Button("Set Date") { choose(picked) }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(12)
+    }
+}
+
+/// A due date in words: Today, Tomorrow, Friday, 3 Jan.
+enum DueText {
+    static func label(for date: Date, today: Date, calendar: Calendar) -> String {
         let days = calendar.dateComponents([.day], from: today, to: calendar.startOfDay(for: date)).day ?? 0
         switch days {
         case 0: return "Today"
@@ -245,13 +444,5 @@ private struct EpicCard: View {
                 ? date.formatted(.dateTime.day().month(.abbreviated))
                 : date.formatted(.dateTime.day().month(.abbreviated).year())
         }
-    }
-
-    /// Leaves the board for the note, scrolled to the task when one was clicked.
-    private func open(line: Int?) {
-        state.filter = .all
-        state.search = ""
-        state.selection = [epic.note.id]
-        if let line { state.revealLine = (epic.note.id, line) }
     }
 }

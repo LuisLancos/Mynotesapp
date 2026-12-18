@@ -289,7 +289,9 @@ enum FeatureCheck {
         var steps: [(delay: TimeInterval, run: () -> Void)] = []
         func step(_ delay: TimeInterval, _ run: @escaping () -> Void) { steps.append((delay, run)) }
         func editor() -> NoteNSTextView? { find(NoteNSTextView.self, in: panel.contentView) }
-        func shot(_ name: String) { Snapshotter.capture(panel.contentView, to: out.appendingPathComponent(name + ".png")) }
+        func shot(_ name: String, window: NSWindow? = nil) {
+            Snapshotter.capture((window ?? panel).contentView, to: out.appendingPathComponent(name + ".png"))
+        }
         func key(_ chars: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -413,6 +415,58 @@ enum FeatureCheck {
             let caret = view?.selectedRange().location ?? -1
             let lineOfCaret = ns.substring(to: max(0, min(caret, ns.length))).components(separatedBy: "\n").count - 1
             print("CHECK open at a task: caretOnLine=\(lineOfCaret) cleared=\(state.revealLine == nil)")
+        }
+        // 3b. Dates: the board by date, a date set from the board, and from the note's right-click menu.
+        let savedGrouping = defaults.string(forKey: "taskGrouping")
+        step(0.8) {
+            if let other { store.toggleTask(other, line: 1) }          // Kitchen's tap is to do again
+            if let other { store.setTaskDue(other, line: 1, to: store.calendar.startOfDay(for: store.now())) }
+            if let epic, let view = editor(),
+               let item = view.dueDateItem(forLineAt: ((view.string as NSString).range(of: "Order food")).location),
+               let tomorrow = item.submenu?.items.dropFirst().first {
+                print("CHECK due menu in the note: \(item.submenu?.items.map(\.title).filter { !$0.isEmpty }.map { $0.components(separatedBy: " — ").first ?? $0 } ?? [])")
+                view.setDueFromMenu(tomorrow)
+                let text = store.note(epic)?.text ?? ""
+                let token = Tasks.dueToken(for: store.calendar.date(byAdding: .day, value: 1, to: store.now())!, calendar: store.calendar)
+                print("CHECK date from the menu: \(text.contains("- [ ] Order food \(token)")) undo=\(view.undoManager?.undoMenuItemTitle ?? "-")")
+                print("CHECK not a task, no menu: \(view.dueDateItem(forLineAt: 1) == nil)")
+                if let again = view.dueDateItem(forLineAt: ((view.string as NSString).range(of: "Order food")).location),
+                   let pick = again.submenu?.items.first(where: { $0.title == "Pick a Date…" }) {
+                    print("CHECK the note's menu now offers: \(again.submenu?.items.last?.title ?? "-")")
+                    view.pickDueDate(pick)
+                }
+            }
+        }
+        step(1.0) {
+            let popover = NSApp.windows.first { $0.isVisible && String(describing: Swift.type(of: $0)).contains("Popover") }
+            print("CHECK calendar from the note: \(popover != nil)")
+            shot("t8b-note-calendar", window: popover)
+            popover?.orderOut(nil)
+            shot("t8-dates-in-note")
+            defaults.set(TaskScope.all.rawValue, forKey: "taskScope")
+            defaults.set(TaskGrouping.byDate.rawValue, forKey: "taskGrouping")
+            state.filter = .tasks
+        }
+        step(1.5) {
+            let today = store.calendar.startOfDay(for: store.now())
+            let epics = store.library.notes.filter { !$0.isTrashed }.compactMap { note -> TaskBoardView.Epic? in
+                let tasks = store.tasks(of: note).filter { !$0.done }
+                return tasks.isEmpty ? nil : TaskBoardView.Epic(note: note, tasks: tasks, progress: store.taskProgress(of: note))
+            }
+            let sections = TaskBoardView.sections(of: epics, today: today, calendar: store.calendar)
+            print("CHECK board by date: " + sections.map { "\($0.title)=\($0.tasks.map(\.task.text))" }.joined(separator: " "))
+            shot("t9-board-by-date")
+            // Click the first task's date (top right of the first section).
+            panel.makeKeyAndOrderFront(nil)
+            click(NSPoint(x: panel.frame.width - 48, y: panel.contentView!.bounds.height - 109), in: panel)
+        }
+        step(1.2) {
+            let popover = NSApp.windows.contains { $0.isVisible && String(describing: Swift.type(of: $0)).contains("Popover") }
+            print("CHECK date popover on the board: \(popover)")
+            shot("t10-board-date-popover", window: NSApp.windows.first { $0.isVisible && String(describing: Swift.type(of: $0)).contains("Popover") })
+            NSApp.windows.filter { String(describing: Swift.type(of: $0)).contains("Popover") }.forEach { $0.orderOut(nil) }
+            if let savedGrouping { defaults.set(savedGrouping, forKey: "taskGrouping") } else { defaults.removeObject(forKey: "taskGrouping") }
+            state.filter = .all
         }
         // 4. Focused search.
         step(0.5) {

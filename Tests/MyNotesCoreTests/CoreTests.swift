@@ -1319,6 +1319,60 @@ final class FocusedSearchAndTaskTests: XCTestCase {
     }
 }
 
+final class DueDateTests: XCTestCase {
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        return c
+    }
+    private func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d))!
+    }
+
+    func testSettingChangingAndRemovingADate() {
+        let now = day(2026, 12, 18)
+        let set = { (date: Date?, line: String) in Tasks.settingDue(date, onLine: line, now: now, calendar: self.calendar) }
+        XCTAssertEqual(set(day(2026, 12, 21), "- [ ] Send the invoice"), "- [ ] Send the invoice due:2026-12-21")
+        XCTAssertEqual(set(day(2027, 1, 8), "- [ ] Send the invoice due:20/12"), "- [ ] Send the invoice due:2027-01-08")
+        XCTAssertEqual(set(nil, "- [ ] Send the invoice due:20/12"), "- [ ] Send the invoice")
+        XCTAssertEqual(set(nil, "- [ ] Send the invoice"), "- [ ] Send the invoice")
+        XCTAssertEqual(set(day(2026, 12, 21), "  1. [x] Done one"), "  1. [x] Done one due:2026-12-21")
+        XCTAssertNil(set(day(2026, 12, 21), "Just a line"))
+        // Words that only look like a date stay; cards stay at the end.
+        XCTAssertEqual(set(day(2026, 12, 21), "- [ ] Finish due:diligence"), "- [ ] Finish due:diligence due:2026-12-21")
+        let mark = ReferenceMarks.mark(UUID(uuidString: "11111111-2222-3333-4444-555555555555")!)
+        XCTAssertEqual(set(day(2026, 12, 21), "- [ ] Read the brief \(mark)"), "- [ ] Read the brief due:2026-12-21 \(mark)")
+        XCTAssertEqual(set(nil, "- [ ] Read the brief due:21/12 \(mark)"), "- [ ] Read the brief \(mark)")
+        XCTAssertEqual(set(day(2026, 12, 22), "- [ ] Read the brief \u{FFFC}"), "- [ ] Read the brief due:2026-12-22 \u{FFFC}")
+
+        // What is written is read back as the same day, and the task's words are unchanged.
+        let task = Tasks.parse("x\n- [ ] Read the brief due:2026-12-21 \(mark)", now: now, calendar: calendar).first
+        XCTAssertEqual(task?.text, "Read the brief")
+        XCTAssertEqual(task?.due, day(2026, 12, 21))
+    }
+
+    func testQuickDates() {
+        let friday = day(2026, 12, 18)
+        let choices = Tasks.quickDates(now: friday, calendar: calendar)
+        XCTAssertEqual(choices.map(\.label), ["Today", "Tomorrow", "Next Monday", "In a Week"])
+        XCTAssertEqual(choices.map(\.date), [day(2026, 12, 18), day(2026, 12, 19), day(2026, 12, 21), day(2026, 12, 25)])
+        let monday = Tasks.quickDates(now: day(2026, 12, 21), calendar: calendar)
+        XCTAssertEqual(monday[2].date, day(2026, 12, 28), "next Monday from a Monday is a week on")
+    }
+
+    func testTheStoreSetsDates() {
+        let store = NotesStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"), saveDelay: 60)
+        let id = store.createNote(text: "Plan\n- [ ] Book the venue\nnot a task")
+        store.setTaskDue(id, line: 1, to: day(2026, 12, 21))
+        XCTAssertEqual(store.note(id)?.text, "Plan\n- [ ] Book the venue due:2026-12-21\nnot a task")
+        XCTAssertEqual(store.tasks(of: store.note(id)!).first?.due.map { calendar.dateComponents([.day], from: $0).day }, 21)
+        store.setTaskDue(id, line: 2, to: day(2026, 12, 21))
+        XCTAssertEqual(store.note(id)?.text.hasSuffix("\nnot a task"), true, "a line that is not a task is left alone")
+        store.setTaskDue(id, line: 1, to: nil)
+        XCTAssertEqual(store.note(id)?.text, "Plan\n- [ ] Book the venue\nnot a task")
+    }
+}
+
 final class FoundInTestingTests: XCTestCase {
     func testHasOperator() {
         let query = SearchQuery.parse("has:picture -has:video budget")
