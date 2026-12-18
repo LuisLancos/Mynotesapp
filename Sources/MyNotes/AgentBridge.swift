@@ -87,7 +87,7 @@ final class AgentBridge {
         // "Is MyNotes open?" The helper asks before every answer to an agent.
         if request["op"] as? String == "ping" { return ["ok": true] }
         guard let access = AgentAccess.load(from: directory), access.enabled, access.canWrite else {
-            return ["ok": false, "error": "MyNotes does not let agents add or change notes. Turn on “Let AI Agents Add Notes and Edit Tasks” in the gear menu of MyNotes."]
+            return ["ok": false, "error": "MyNotes does not let agents add or change notes. In MyNotes, open the gear menu → AI Agents on This Mac → Let AI Agents Add Notes and Edit Tasks."]
         }
         func string(_ key: String) -> String? { request[key] as? String }
         func note() throws -> UUID {

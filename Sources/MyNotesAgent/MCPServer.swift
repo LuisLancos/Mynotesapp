@@ -22,7 +22,7 @@ public actor MCPServer {
     /// Whether agents may read the notes, as set in the app's gear menu.
     public static func refusal(dataDirectory: URL) -> String? {
         guard let access = AgentAccess.load(from: dataDirectory), access.enabled else {
-            return "MyNotes is not sharing notes with AI agents. Turn on “Let AI Agents on This Mac Read Notes” in the gear menu of MyNotes."
+            return "MyNotes is not sharing notes with AI agents. In MyNotes, open the gear menu → AI Agents on This Mac → Let AI Agents Read My Notes."
         }
         return nil
     }
