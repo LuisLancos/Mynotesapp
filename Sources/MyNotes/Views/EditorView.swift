@@ -84,8 +84,10 @@ struct EditorView: View {
                     onIncoming: { actions.addReferences($0, to: noteID) },
                     incoming: incoming,
                     incomingToken: incomingToken,
-                    highlight: SearchText.words(state.search),
-                    highlightReference: Self.cardMatching(SearchText.words(state.search), in: note)
+                    revealLine: state.revealLine?.note == noteID ? state.revealLine?.line : nil,
+                    onRevealed: { state.revealLine = nil },
+                    highlight: searchQuery.highlightWords,
+                    highlightReference: Self.cardMatching(searchQuery.cardWords, in: note)
                 )
                 .overlay(alignment: .topLeading) {
                     if note.text.isEmpty, note.references.isEmpty {
@@ -199,6 +201,7 @@ struct EditorView: View {
         .controlSize(.small)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+        .windowDragArea()
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -350,6 +353,11 @@ struct EditorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .windowDragArea()
+    }
+
+    private var searchQuery: SearchQuery {
+        SearchQuery.parse(state.search, now: store.now(), calendar: store.calendar)
     }
 
     /// The first card that has one of the searched words in its title, comment or address.
@@ -378,6 +386,7 @@ struct EditorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .windowDragArea()
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
@@ -425,6 +434,15 @@ struct EditorView: View {
             Text("·")
             Text("Edited \(note.updatedAt.formatted(date: .abbreviated, time: .shortened))")
             Spacer()
+            let progress = store.taskProgress(of: note)
+            if !progress.isEmpty {
+                ProgressView(value: Double(progress.done), total: Double(progress.total))
+                    .frame(width: 60)
+                    .tint(progress.open == 0 ? .green : .accentColor)
+                Text("\(progress.done) of \(progress.total) tasks done" + (progress.overdue > 0 ? ", \(progress.overdue) late" : ""))
+                    .foregroundStyle(progress.overdue > 0 ? Color.red : Color.secondary)
+                Text("·")
+            }
             if !note.references.isEmpty {
                 Text("\(note.references.count) reference\(note.references.count == 1 ? "" : "s")")
                 Text("·")
@@ -436,6 +454,7 @@ struct EditorView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+        .windowDragArea()
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }

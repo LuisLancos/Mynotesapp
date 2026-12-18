@@ -71,6 +71,7 @@ struct SidebarView: View {
                         row("VIP", "crown", counts.vip).tag(NoteFilter.vip)
                     }
                     row("Starred", "star", counts.starred).tag(NoteFilter.starred)
+                    taskRow(counts).tag(NoteFilter.tasks)
                     row("Disappearing", "hourglass", counts.expiring).tag(NoteFilter.expiring)
                     row("No Topic", "tray", counts.unfiled).tag(NoteFilter.unfiled)
                     if counts.encrypted > 0 {
@@ -143,6 +144,25 @@ struct SidebarView: View {
             footer
         }
         .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
+    }
+
+    @AppStorage("taskScope") private var taskScope = TaskScope.important
+
+    /// Tasks still to do, in the notes the task board is set to show. Late ones in red.
+    private func taskRow(_ counts: NoteCounts) -> some View {
+        let open = taskScope == .important ? counts.importantOpenTasks : counts.openTasks
+        let late = taskScope == .important ? counts.importantOverdueTasks : counts.overdueTasks
+        return HStack {
+            Label("Tasks", systemImage: "checklist")
+            Spacer()
+            if late > 0 {
+                Text("\(late) late").font(.caption).foregroundStyle(.red).monospacedDigit()
+            }
+            if open > 0 {
+                Text("\(open)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .help(taskScope == .important ? "Tasks still to do in your VIP and starred notes" : "Tasks still to do in all your notes")
     }
 
     private func row(_ title: String, _ symbol: String, _ count: Int) -> some View {
@@ -304,6 +324,11 @@ struct SidebarView: View {
             Menu {
                 Button("Open File…") { actions.openFileInReader() }
                 Divider()
+                if state.panelHasOwnPlace {
+                    // Dragging the panel by its top bar puts it somewhere of your own.
+                    Button("Open Under the Menu Bar Icon Again") { actions.panelController?.forgetPlace() }
+                    Divider()
+                }
                 Menu("Encrypted Notes") {
                     if store.isUnlocked {
                         Button("Lock Now") { store.lock() }
@@ -360,6 +385,7 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .windowDragArea()
     }
 
     private func apply(_ prompt: NamePrompt, _ name: String) {

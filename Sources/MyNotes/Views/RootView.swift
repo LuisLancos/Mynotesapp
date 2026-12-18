@@ -60,6 +60,10 @@ struct RootView: View {
                     )
                     .id(path)
                     .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
+                } else if state.filter == .tasks {
+                    // Every task still to do, note by note, in place of the list and the note.
+                    TaskBoardView()
+                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     NoteListView()
                         .frame(width: state.listWidth)

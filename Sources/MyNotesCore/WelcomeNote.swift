@@ -6,7 +6,7 @@ public enum WelcomeNote {
     public static let text = """
         Welcome to MyNotes
 
-        Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line of a note is its title. Esc closes the panel, and the pin above the list keeps it open while you use other apps.
+        Click the note icon in the menu bar, or press ⌃⌥N in any app, and start typing. The first line of a note is its title. Esc closes the panel, and the pin above the list keeps it open while you use other apps. Drag the panel by any of its top bars to put it where you like; it opens there from then on, and **Open Under the Menu Bar Icon Again** in the gear menu puts it back.
 
         ## Organise your notes
 
@@ -14,8 +14,22 @@ public enum WelcomeNote {
         - **Colours** — the circle at the top right of a note gives it a colour label.
         - **Star and VIP** — the star marks a note, and the crown keeps it at the top of the list whatever the order.
         - **Order** — the ⇅ button sorts the list by date edited, date created or title, and groups it by date created, topic or group.
-        - **Search** — ⌘F looks through titles, the text of your notes, their cards (title, address and comment) and topic names. Type several words to find notes that have all of them. The list shows the line that was found, and the words are marked in the note.
+        - **Search** — ⌘F looks through titles, the text of your notes, their cards (title, address and comment) and topic names. Type several words to find notes that have all of them; the best matches come first. The list shows the line that was found, and the words are marked in the note. The magnifying glass lists the ways to narrow a search.
         - **Several at once** — ⌘-click or ⇧-click notes to delete, file, colour, star or export them together.
+
+        ## Focused search
+
+        - **title:budget** — only in titles. **body:budget** — only in the text of notes. **card:** — in cards. **topic:** — in topic and group names. **task:** — in tasks.
+        - **date:today**, **date:week**, **date:30d**, **date:dec**, **date:18/12/2026**, **date:1/12..18/12** — edited on that day or in that span. **created:** works the same way for the day a note was made. **date:>1/12** means after, **date:<1/12** before.
+        - **task:open**, **task:done**, **task:overdue** — notes with such tasks. **due:week** — tasks due this week.
+        - **"two words"** keeps words together, and **-word** leaves out notes that have it.
+
+        ## Tasks
+
+        - **Write one** — start a line with "- [ ] ", or use the checklist button. Return starts the next task; Return on an empty one ends the list.
+        - **Tick it** — click its box, or press ⇧⌘U on the line. A note shows how many of its tasks are done, in the list and at the bottom.
+        - **A date** — end a task with **due:20/12** (or due:tomorrow, due:2027-01-15). Late tasks are shown in red.
+        - **Tasks** in the sidebar shows every task still to do, note by note, as a board: each note is a project and its tasks are listed under it. It shows your VIP and starred notes, or all of them. Tick a task there, or click it to open the note at that line.
 
         ## Links, files and pictures inside a note
 
@@ -53,6 +67,7 @@ public enum WelcomeNote {
         - ⌘N — new note
         - ⌘F — search your notes, or find in the file being shown
         - ⌘V — paste a link, file or picture as a card
+        - ⇧⌘U — tick or untick the tasks on the selected lines
         - ⇧⌘S — save the open note as a file
         - Esc — close the panel
 
@@ -68,6 +83,7 @@ public enum WelcomeNote {
         "6cc1cc2527b9d622752c06610642db5fe3491a43003f840102f4fa1142ba76de",
         "7a0d8b462352770a0dafc130842641389940b52f1c7c91e884452d726e16e046",
         "e58a23f592aef0f77f897b1e2f33a6d2a4cbce061b23b7ba33983799dc8c6598",
+        "9b0bd2033f67c2748dbc4553d432764c0ee3d7dc9ef57fcb9f664d11a9760921",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

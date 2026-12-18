@@ -17,6 +17,8 @@ final class AppState: ObservableObject {
     }
     /// When pinned, the panel stays open while you work in other apps.
     @Published var pinned = false
+    /// True once the panel was dragged somewhere of your own: it then opens there.
+    @Published var panelHasOwnPlace = UserDefaults.standard.string(forKey: "panelPlace") != nil
     /// Bumped to move the keyboard into the note editor or the search field.
     @Published var focusEditorToken = 0
     @Published var focusSearchToken = 0
@@ -36,6 +38,8 @@ final class AppState: ObservableObject {
     }
     /// The reference whose comment box should take the keyboard, just after it was pasted or dropped.
     @Published var focusReferenceID: UUID?
+    /// A line of a note to bring into view and put the cursor on, as when a task is clicked on the task board.
+    @Published var revealLine: (note: UUID, line: Int)?
     /// Pane sizes, set by dragging the dividers.
     @Published var sidebarWidth: CGFloat {
         didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "sidebarWidth") }

@@ -55,7 +55,7 @@ public enum SearchText {
 
 /// Where a search found a note, and the line to show for it in the list.
 public struct SearchMatch: Equatable {
-    public enum Place: Equatable { case title, body, card }
+    public enum Place: Equatable { case title, body, card, task }
     public var place: Place
     /// The line with the match. Empty for a match in the title, which the list shows anyway.
     public var line: String
@@ -70,23 +70,51 @@ public extension Note {
     /// Where the searched words are in this note: the first line of the body or the first card that
     /// has a word the title does not. Nil when they are only in its topic and group names.
     func searchMatch(words: [String]) -> SearchMatch? {
-        guard !words.isEmpty else { return nil }
+        searchMatch(query: SearchQuery(anyWords: words))
+    }
+
+    /// The line to show in the list for a search: where its words were found, or for a search of
+    /// tasks alone (task:open, due:week) the first task it found.
+    func searchMatch(query: SearchQuery, now: Date = Date(), calendar: Calendar = .current) -> SearchMatch? {
+        let terms = query.positiveTerms
+        if terms.isEmpty {
+            guard query.tasks != nil || query.due != nil, !isConcealed else { return nil }
+            let today = calendar.startOfDay(for: now)
+            let tasks = self.tasks(now: now, calendar: calendar)
+            let pick: NoteTask?
+            switch query.tasks {
+            case .done?: pick = tasks.last(where: \.done)
+            case .overdue?: pick = tasks.first { !$0.done && ($0.due ?? .distantFuture) < today }
+            default:
+                pick = tasks.first { task in
+                    guard !task.done else { return false }
+                    guard let range = query.due else { return true }
+                    return task.due.map(range.contains) ?? false
+                }
+            }
+            return pick.map { SearchMatch(place: .task, line: $0.text) }
+        }
         let title = self.title
-        let inTitle = words.filter { SearchText.contains(title, $0) }
+        let inTitle = terms.filter { ($0.field == .any || $0.field == .title) && SearchText.contains(title, $0.text) }
         // A locked note has nothing but its title to look in.
         if isConcealed { return inTitle.isEmpty ? nil : SearchMatch(place: .title) }
-        let wanted = words.filter { !inTitle.contains($0) }
-        if !wanted.isEmpty {
+        let elsewhere = terms.filter { $0.field == .any && !inTitle.contains($0) }.map(\.text)
+        let inText = elsewhere + terms.filter { $0.field == .body || $0.field == .task }.map(\.text)
+        let inCards = elsewhere + terms.filter { $0.field == .card }.map(\.text)
+        if !inText.isEmpty {
             let lines = plainText.split(whereSeparator: \.isNewline).map(String.init)
                 .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            for line in lines.dropFirst() where wanted.contains(where: { SearchText.contains(line, $0) }) {
-                return SearchMatch(place: .body, line: SearchText.excerpt(of: Self.unmarked(line), around: wanted))
+            for line in lines.dropFirst() where inText.contains(where: { SearchText.contains(line, $0) }) {
+                let isTask = Tasks.pattern.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil
+                return SearchMatch(place: isTask ? .task : .body, line: SearchText.excerpt(of: Self.unmarked(line), around: inText))
             }
+        }
+        if !inCards.isEmpty {
             for reference in references {
                 for field in [reference.title, reference.comment, reference.location] {
                     for line in field.split(whereSeparator: \.isNewline).map(String.init)
-                    where wanted.contains(where: { SearchText.contains(line, $0) }) {
-                        return SearchMatch(place: .card, line: SearchText.excerpt(of: line, around: wanted))
+                    where inCards.contains(where: { SearchText.contains(line, $0) }) {
+                        return SearchMatch(place: .card, line: SearchText.excerpt(of: line, around: inCards))
                     }
                 }
             }
@@ -102,6 +130,8 @@ public extension Note {
             rest = rest.dropFirst(hashes.count)
         } else if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
             rest = rest.dropFirst(2)
+            // A task's box: the list shows the task's own words.
+            if rest.hasPrefix("[ ] ") || rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ") { rest = rest.dropFirst(4) }
         }
         return rest.trimmingCharacters(in: .whitespaces)
     }

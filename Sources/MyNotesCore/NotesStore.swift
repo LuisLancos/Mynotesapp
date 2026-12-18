@@ -10,6 +10,8 @@ public enum NoteFilter: Hashable {
     case unfiled
     case trash
     case encrypted
+    /// Notes with tasks still to do.
+    case tasks
     case color(NoteColor)
     case topic(UUID)
     case group(UUID)
@@ -58,6 +60,12 @@ public struct NoteCounts {
     public var unfiled = 0
     public var trash = 0
     public var encrypted = 0
+    /// Tasks still to do, across all notes, and how many of them are late.
+    public var openTasks = 0
+    public var overdueTasks = 0
+    /// The same, only in VIP and starred notes.
+    public var importantOpenTasks = 0
+    public var importantOverdueTasks = 0
     public var byColor: [NoteColor: Int] = [:]
     public var byTopic: [UUID: Int] = [:]
     public var byGroup: [UUID: Int] = [:]
@@ -722,6 +730,7 @@ public final class NotesStore: ObservableObject {
         case .starred: return note.starred
         case .expiring: return note.expiresAt != nil
         case .encrypted: return note.isEncrypted
+        case .tasks: return !note.isConcealed
         case .color(let color): return note.color == color
         case .unfiled: return note.topicIDs.isEmpty && note.groupIDs.isEmpty
         case .topic(let id): return note.topicIDs.contains(id)
@@ -750,31 +759,66 @@ public final class NotesStore: ObservableObject {
         let references: [Reference]
         let lockedTitle: String?
         let concealed: Bool
-        let folded: NSString
+        /// Folded for comparing: lower case, no accents.
         let title: NSString
+        let body: NSString
+        let cards: NSString
+        let tasks: [NoteTask]
+        let taskText: NSString
+        /// The day the tasks were read on: "due:20/12" means this year, so a new year reads them again.
+        let day: Date
+
+        func text(of field: SearchQuery.Field) -> NSString {
+            switch field {
+            case .title: return title
+            case .body: return body
+            case .card: return cards
+            case .task: return taskText
+            case .any, .topic: return ""
+            }
+        }
     }
 
     private var searchIndex: [UUID: Searchable] = [:]
 
-    /// The note's title, body and cards as one folded text. Folding 1,000 notes on every key typed
-    /// made search slow; this does it once per note and again only when the note changes.
+    /// The note's title, text, cards and tasks, folded. Folding 1,000 notes on every key typed made
+    /// search slow; this does it once per note and again only when the note changes.
     private func searchable(_ note: Note) -> Searchable {
+        let day = calendar.startOfDay(for: now())
         if let kept = searchIndex[note.id], kept.concealed == note.isConcealed, kept.text == note.text,
-           kept.lockedTitle == note.lockedTitle, kept.references == note.references {
+           kept.lockedTitle == note.lockedTitle, kept.references == note.references, kept.day == day {
             return kept
         }
         // A locked note can be found by its title, when it keeps one, and by its topics and groups.
-        var haystack = note.isConcealed ? (note.lockedTitle ?? "") : note.plainText
-        for ref in note.references {
-            haystack += "\n\(ref.title)\n\(ref.location)\n\(ref.comment)"
-        }
+        let concealed = note.isConcealed
+        let cards = note.references.map { "\($0.title)\n\($0.location)\n\($0.comment)" }.joined(separator: "\n")
+        let tasks = note.tasks(now: now(), calendar: calendar)
         let made = Searchable(
-            text: note.text, references: note.references, lockedTitle: note.lockedTitle,
-            concealed: note.isConcealed, folded: SearchText.fold(haystack) as NSString,
-            title: SearchText.fold(note.title) as NSString
+            text: note.text, references: note.references, lockedTitle: note.lockedTitle, concealed: concealed,
+            title: SearchText.fold(note.title) as NSString,
+            body: concealed ? "" : SearchText.fold(note.bodyWithoutTitle) as NSString,
+            cards: concealed ? "" : SearchText.fold(cards) as NSString,
+            tasks: tasks,
+            taskText: SearchText.fold(tasks.map(\.text).joined(separator: "\n")) as NSString,
+            day: day
         )
         searchIndex[note.id] = made
         return made
+    }
+
+    /// The tasks written in a note, read once and kept until the note changes.
+    public func tasks(of note: Note) -> [NoteTask] {
+        searchable(note).tasks
+    }
+
+    public func taskProgress(of note: Note) -> TaskProgress {
+        Tasks.progress(of: tasks(of: note), now: now(), calendar: calendar)
+    }
+
+    /// Ticks or unticks the task on a line of the note's text.
+    public func toggleTask(_ noteID: UUID, line: Int) {
+        guard let note = note(noteID), !note.isConcealed, let text = Tasks.toggling(line: line, in: note.text) else { return }
+        setText(noteID, text)
     }
 
     /// The folded names of each topic (with its group's name) and of each group.
@@ -788,43 +832,122 @@ public final class NotesStore: ObservableObject {
         return (topics, groups)
     }
 
-    private func matchesSearch(_ note: Note, words: [String], names: (topics: [UUID: String], groups: [UUID: String])) -> Bool {
-        guard !words.isEmpty else { return true }
-        let content = searchable(note).folded
-        return words.allSatisfy { word in
-            content.range(of: word, options: .literal).location != NSNotFound
-                || note.topicIDs.contains { names.topics[$0]?.contains(word) == true }
-                || note.groupIDs.contains { names.groups[$0]?.contains(word) == true }
-        }
+    private typealias Names = (topics: [UUID: String], groups: [UUID: String])
+
+    private func names(of note: Note, _ names: Names) -> String {
+        (note.topicIDs.compactMap { names.topics[$0] } + note.groupIDs.compactMap { names.groups[$0] }).joined(separator: "\n")
     }
 
-    /// Notes with every searched word in the title first, each part keeping the order it had.
-    private func titleMatchesFirst(_ notes: [Note], words: [String]) -> [Note] {
-        guard !words.isEmpty else { return notes }
-        var inTitle: [Note] = []
-        var elsewhere: [Note] = []
-        for note in notes {
-            let title = searchable(note).title
-            if words.allSatisfy({ title.range(of: $0, options: .literal).location != NSNotFound }) {
-                inTitle.append(note)
-            } else {
-                elsewhere.append(note)
+    /// How many times the word is in the text (up to 10), and whether once at the start of a word.
+    private static func occurrences(of word: String, in text: NSString) -> (count: Int, atWordStart: Bool) {
+        guard text.length > 0 else { return (0, false) }
+        var count = 0
+        var atStart = false
+        var from = 0
+        while count < 10, from < text.length {
+            let found = text.range(of: word, options: .literal, range: NSRange(location: from, length: text.length - from))
+            guard found.location != NSNotFound else { break }
+            count += 1
+            if !atStart {
+                if found.location == 0 {
+                    atStart = true
+                } else if let before = Unicode.Scalar(text.character(at: found.location - 1)) {
+                    atStart = !CharacterSet.alphanumerics.contains(before)
+                }
             }
+            from = found.location + max(found.length, 1)
         }
-        return inTitle + elsewhere
+        return (count, atStart)
     }
 
-    /// The notes to show for a filter and search text, in the chosen order.
+    /// Nil when the note does not match; otherwise how well it does, for ranking.
+    private func score(_ note: Note, _ query: SearchQuery, names allNames: Names, today: Date) -> Double? {
+        if let range = query.edited, !range.contains(note.updatedAt) { return nil }
+        if let range = query.created, !range.contains(note.createdAt) { return nil }
+        let item = searchable(note)
+        if query.tasks != nil || query.due != nil {
+            let open = item.tasks.filter { !$0.done }
+            switch query.tasks {
+            case .open?: if open.isEmpty { return nil }
+            case .done?: if item.tasks.isEmpty || !open.isEmpty { return nil }
+            case .overdue?: if !open.contains(where: { ($0.due ?? .distantFuture) < today }) { return nil }
+            case .any?: if item.tasks.isEmpty { return nil }
+            case nil: break
+            }
+            if let range = query.due, !open.contains(where: { $0.due.map(range.contains) ?? false }) { return nil }
+        }
+        guard !query.terms.isEmpty else { return 0 }
+        let topicNames = names(of: note, allNames) as NSString
+        var total = 0.0
+        var allInTitle = true
+        for term in query.terms {
+            let word = term.folded
+            func found(_ text: NSString) -> Bool { text.range(of: word, options: .literal).location != NSNotFound }
+            let fields: [SearchQuery.Field] = term.field == .any ? [.title, .body, .card, .topic] : [term.field]
+            let present = fields.contains { found($0 == .topic ? topicNames : item.text(of: $0)) }
+            if term.negated {
+                if present { return nil }
+                continue
+            }
+            guard present else { return nil }
+            // Where a word is found says how much it counts: a title most, then the text and cards.
+            for field in fields {
+                let hits = Self.occurrences(of: word, in: field == .topic ? topicNames : item.text(of: field))
+                guard hits.count > 0 else {
+                    if field == .title { allInTitle = false }
+                    continue
+                }
+                switch field {
+                case .title:
+                    total += 40 + (hits.atWordStart ? 15 : 0)
+                    if (item.title as String).trimmingCharacters(in: .whitespaces) == word { total += 30 }
+                case .body: total += 10 + Double(min(hits.count, 6) - 1) * 2 + (hits.atWordStart ? 5 : 0)
+                case .card: total += 12 + (hits.atWordStart ? 3 : 0)
+                case .task: total += 12 + (hits.atWordStart ? 3 : 0)
+                case .topic: total += 8
+                case .any: break
+                }
+            }
+            if !fields.contains(.title) { allInTitle = false }
+        }
+        if allInTitle, !query.positiveTerms.isEmpty { total += 25 }
+        // Between equally good matches, the newer and the more important note goes first.
+        let age = max(0, today.timeIntervalSince(note.updatedAt) / 86_400)
+        total += 6 * max(0, 1 - age / 365)
+        if note.starred { total += 2 }
+        if note.vip { total += 3 }
+        return total
+    }
+
+    /// The notes to show for a filter and search text. With words to look for, the best matches come
+    /// first; otherwise the chosen order is kept.
     public func notes(filter: NoteFilter, search: String = "", sort: NoteSort = .updated) -> [Note] {
+        notes(filter: filter, query: SearchQuery.parse(search, now: now(), calendar: calendar), sort: sort)
+    }
+
+    public func notes(filter: NoteFilter, query: SearchQuery, sort: NoteSort = .updated) -> [Note] {
         let groups = groupOfTopic
-        let words = SearchText.words(search).map(SearchText.fold)
-        let names = words.isEmpty ? ([:], [:]) : searchableNames
-        if !words.isEmpty, searchIndex.count > library.notes.count + 200 {
+        let names: Names = query.terms.isEmpty ? ([:], [:]) : searchableNames
+        if !query.isEmpty, searchIndex.count > library.notes.count + 200 {
             let present = Set(library.notes.map(\.id))
             searchIndex = searchIndex.filter { present.contains($0.key) }
         }
-        var result = library.notes.filter {
-            matches($0, filter, groupOfTopic: groups) && matchesSearch($0, words: words, names: names)
+        let today = calendar.startOfDay(for: now())
+        var scores: [UUID: Double] = [:]
+        var result = library.notes.filter { note in
+            guard matches(note, filter, groupOfTopic: groups) else { return false }
+            if case .tasks = filter, taskProgress(of: note).open == 0 { return false }
+            guard !query.isEmpty else { return true }
+            guard let score = score(note, query, names: names, today: today) else { return false }
+            scores[note.id] = score
+            return true
+        }
+        if !query.positiveTerms.isEmpty {
+            result.sort { a, b in
+                let x = scores[a.id] ?? 0, y = scores[b.id] ?? 0
+                return x != y ? x > y : a.updatedAt > b.updatedAt
+            }
+            return result
         }
         if case .expiring = filter {
             // Soonest to disappear first.
@@ -835,13 +958,23 @@ public final class NotesStore: ObservableObject {
             result.sort { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
             return result
         }
+        if case .tasks = filter {
+            // Late tasks first, then the soonest due, then the rest by when they were edited.
+            result.sort { a, b in
+                let x = taskProgress(of: a), y = taskProgress(of: b)
+                if (x.overdue > 0) != (y.overdue > 0) { return x.overdue > 0 }
+                if x.nextDue != y.nextDue { return (x.nextDue ?? .distantFuture) < (y.nextDue ?? .distantFuture) }
+                return a.updatedAt > b.updatedAt
+            }
+            return result
+        }
         switch sort {
         case .updated: result.sort { $0.updatedAt > $1.updatedAt }
         case .created: result.sort { $0.createdAt > $1.createdAt }
         case .title:
             result.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }
-        return Self.vipFirst(titleMatchesFirst(result, words: words))
+        return Self.vipFirst(result)
     }
 
     /// VIP notes first, each part keeping the order it already had.
@@ -863,6 +996,13 @@ public final class NotesStore: ObservableObject {
             if note.starred { c.starred += 1 }
             if note.expiresAt != nil { c.expiring += 1 }
             if note.isEncrypted { c.encrypted += 1 }
+            let progress = taskProgress(of: note)
+            c.openTasks += progress.open
+            c.overdueTasks += progress.overdue
+            if note.vip || note.starred {
+                c.importantOpenTasks += progress.open
+                c.importantOverdueTasks += progress.overdue
+            }
             if let color = note.color { c.byColor[color, default: 0] += 1 }
             if note.topicIDs.isEmpty && note.groupIDs.isEmpty { c.unfiled += 1 }
             for topicID in Set(note.topicIDs) { c.byTopic[topicID, default: 0] += 1 }

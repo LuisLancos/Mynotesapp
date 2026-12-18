@@ -1136,6 +1136,189 @@ final class SearchTests: XCTestCase {
     }
 }
 
+final class FocusedSearchAndTaskTests: XCTestCase {
+    private var dir: URL!
+    private var calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        c.firstWeekday = 2
+        return c
+    }()
+    /// Friday 18 December 2026, 10:00 in London.
+    private lazy var now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10))!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("mynotes-focused-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private final class Clock { var now: Date; init(_ now: Date) { self.now = now } }
+    private lazy var clock = Clock(now)
+
+    private func makeStore() -> NotesStore {
+        let clock = self.clock
+        return NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60, now: { clock.now }, calendar: calendar)
+    }
+
+    private func day(_ d: Int, _ m: Int, _ y: Int = 2026) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d))!
+    }
+
+    func testDatesAsTyped() {
+        func range(_ text: String) -> Range<Date>? { DateQuery.parse(text, now: now, calendar: calendar) }
+        XCTAssertEqual(range("today"), day(18, 12)..<day(19, 12))
+        XCTAssertEqual(range("yesterday"), day(17, 12)..<day(18, 12))
+        XCTAssertEqual(range("18/12/2026"), day(18, 12)..<day(19, 12), "day first, as in the UK")
+        XCTAssertEqual(range("1/12"), day(1, 12)..<day(2, 12), "no year: this year")
+        XCTAssertEqual(range("05.03.25"), day(5, 3, 2025)..<day(6, 3, 2025))
+        XCTAssertEqual(range("2026-12-01"), day(1, 12)..<day(2, 12))
+        XCTAssertEqual(range("2026-11"), day(1, 11)..<day(1, 12))
+        XCTAssertEqual(range("3/2025"), day(1, 3, 2025)..<day(1, 4, 2025), "a month and its year")
+        XCTAssertEqual(range("2025"), day(1, 1, 2025)..<day(1, 1, 2026))
+        XCTAssertEqual(range("dec"), day(1, 12)..<day(1, 1, 2027))
+        XCTAssertEqual(range("march-2025"), day(1, 3, 2025)..<day(1, 4, 2025))
+        XCTAssertEqual(range("week"), day(14, 12)..<day(21, 12), "the week starting Monday")
+        XCTAssertEqual(range("last-month"), day(1, 11)..<day(1, 12))
+        XCTAssertEqual(range("7d"), day(12, 12)..<day(19, 12), "the last 7 days, today included")
+        XCTAssertEqual(range("1/12..10/12"), day(1, 12)..<day(11, 12), "both days included")
+        XCTAssertEqual(range("..1/12"), Date.distantPast..<day(2, 12))
+        XCTAssertEqual(range(">15/12"), day(16, 12)..<Date.distantFuture)
+        XCTAssertEqual(range("<15/12"), Date.distantPast..<day(15, 12))
+        XCTAssertNil(range("31/02/2026"))
+        XCTAssertNil(range("10/12..1/12"), "a span that ends before it starts")
+        XCTAssertNil(range("soon"))
+    }
+
+    func testReadingTheSearchField() {
+        let q = SearchQuery.parse("budget title:\"Q4 plan\" body:approved -draft -title:old card:example.com topic:acme date:week created:2026 task:open due:today", now: now, calendar: calendar)
+        XCTAssertEqual(q.terms.map { "\($0.negated ? "-" : "")\($0.field.rawValue):\($0.text)" },
+                       ["any:budget", "title:Q4 plan", "body:approved", "-any:draft", "-title:old", "card:example.com", "topic:acme"])
+        XCTAssertEqual(q.edited, day(14, 12)..<day(21, 12))
+        XCTAssertEqual(q.created, day(1, 1)..<day(1, 1, 2027))
+        XCTAssertEqual(q.tasks, .open)
+        XCTAssertEqual(q.due, day(18, 12)..<day(19, 12))
+        XCTAssertTrue(q.problems.isEmpty)
+        XCTAssertEqual(q.highlightWords, ["budget", "Q4 plan", "approved"])
+
+        XCTAssertEqual(SearchQuery.parse("https://example.com/a title:", now: now, calendar: calendar).terms.map(\.text), ["https://example.com/a"],
+                       "an address is a word, and a field with nothing after it yet is left out")
+        XCTAssertEqual(SearchQuery.parse("\"title:literal\"").terms.first?.field, .any, "in quotes it is just text")
+        XCTAssertEqual(SearchQuery.parse("TITLE:Zürich").terms.first?.folded, "zurich")
+        XCTAssertEqual(SearchQuery.parse("task:invoice").terms.first?.field, .task)
+        XCTAssertEqual(SearchQuery.parse("date:soon", now: now, calendar: calendar).problems.count, 1)
+        XCTAssertTrue(SearchQuery.parse("   ").isEmpty)
+    }
+
+    func testFieldsDatesAndRanking() {
+        let store = makeStore()
+        let titled = store.createNote(text: "Invoice\nfor the March work")
+        let mentioned = store.createNote(text: "Meeting notes\nWe talked about the invoice, the invoice and more invoices.")
+        let carded = store.createNote(text: "Suppliers")
+        store.addReference(Reference(kind: .email, title: "Invoice for March", location: "message:%3Ca@x%3E"), to: carded)
+        let filed = store.createNote(text: "Accounts list")
+        let topic = store.addTopic(name: "Invoices")
+        store.assignTopic(topic, to: [filed])
+        clock.now = day(1, 3)
+        let old = store.createNote(text: "Old invoice")
+        clock.now = day(2, 3).addingTimeInterval(3600)
+        store.setText(old, "Old invoice\ndraft")
+        clock.now = now
+        func found(_ search: String) -> [UUID] { store.notes(filter: .all, search: search) .map(\.id) }
+
+        XCTAssertEqual(found("invoice").first, titled, "the title that is just the word comes first")
+        XCTAssertEqual(Set(found("invoice")), [titled, mentioned, carded, filed, old])
+        XCTAssertEqual(Set(found("title:invoice")), [titled, old], "titles only")
+        XCTAssertEqual(found("body:invoice"), [mentioned], "the text only, not the title")
+        XCTAssertEqual(found("card:invoice"), [carded])
+        XCTAssertEqual(found("topic:invoices"), [filed])
+        XCTAssertEqual(Set(found("invoice -draft")), [titled, mentioned, carded, filed])
+        XCTAssertEqual(found("invoice date:3/2026"), [old], "edited in March 2026")
+        XCTAssertEqual(found("date:2/3/2026"), [old])
+        XCTAssertEqual(found("created:..1/6"), [old])
+        XCTAssertFalse(found("date:today").contains(old))
+        XCTAssertEqual(found("title:\"old invoice\""), [old], "a phrase")
+        XCTAssertEqual(found("title:\"invoice old\""), [], "in that order only")
+        // Several mentions in the text beat one.
+        let once = store.createNote(text: "Other\nan invoice once")
+        let ranked = found("body:invoice")
+        XCTAssertEqual(ranked, [mentioned, once])
+    }
+
+    func testTasksInNotes() throws {
+        let text = """
+        Launch plan
+        - [ ] Write the press release due:20/12
+        - [x] Book the venue
+        * [ ] Send invites due:15/12
+        1. [X] Order food
+        Not a task: [ ] here
+        ```
+        - [ ] not a task inside code
+        ```
+          - [ ] Indented task
+        """
+        let tasks = Tasks.parse(text, now: now, calendar: calendar)
+        XCTAssertEqual(tasks.map(\.text), ["Write the press release", "Book the venue", "Send invites", "Order food", "Indented task"])
+        XCTAssertEqual(tasks.map(\.done), [false, true, false, true, false])
+        XCTAssertEqual(tasks.map(\.line), [1, 2, 3, 4, 9])
+        XCTAssertEqual(tasks[0].due, day(20, 12))
+        let progress = Tasks.progress(of: tasks, now: now, calendar: calendar)
+        XCTAssertEqual(progress, TaskProgress(done: 2, total: 5, overdue: 1, nextDue: day(15, 12)))
+        XCTAssertEqual(progress.open, 3)
+
+        let ticked = try XCTUnwrap(Tasks.toggling(line: 1, in: text))
+        XCTAssertTrue(ticked.contains("- [x] Write the press release due:20/12"))
+        XCTAssertEqual(Tasks.toggling(line: 2, in: ticked).map { $0.contains("- [ ] Book the venue") }, true)
+        XCTAssertNil(Tasks.toggling(line: 0, in: text), "the title is not a task")
+
+        let store = makeStore()
+        let epic = store.createNote(text: text)
+        let plain = store.createNote(text: "Just words")
+        let done = store.createNote(text: "Finished\n- [x] all of it")
+        XCTAssertEqual(store.taskProgress(of: store.note(epic)!).open, 3)
+        XCTAssertEqual(store.notes(filter: .tasks).map(\.id), [epic], "notes with tasks still to do")
+        XCTAssertEqual(store.notes(filter: .all, search: "task:open").map(\.id), [epic])
+        XCTAssertEqual(store.notes(filter: .all, search: "task:done").map(\.id), [done])
+        XCTAssertEqual(store.notes(filter: .all, search: "task:overdue").map(\.id), [epic])
+        XCTAssertEqual(store.notes(filter: .all, search: "due:week").map(\.id), [epic])
+        XCTAssertEqual(store.notes(filter: .all, search: "due:tomorrow").map(\.id), [])
+        XCTAssertEqual(store.notes(filter: .all, search: "task:venue").map(\.id), [epic])
+        XCTAssertEqual(store.note(epic)?.searchMatch(query: SearchQuery.parse("task:open", now: now, calendar: calendar), now: now, calendar: calendar),
+                       SearchMatch(place: .task, line: "Write the press release"))
+        XCTAssertEqual(store.note(epic)?.searchMatch(words: ["venue"]), SearchMatch(place: .task, line: "Book the venue"))
+        XCTAssertFalse(store.notes(filter: .tasks).contains { $0.id == plain })
+
+        store.toggleTask(epic, line: 1)
+        store.toggleTask(epic, line: 3)
+        store.toggleTask(epic, line: 9)
+        XCTAssertEqual(store.taskProgress(of: store.note(epic)!).open, 0, "what was read before is not kept once the note changes")
+        XCTAssertTrue(store.notes(filter: .tasks).isEmpty)
+        store.setStarred([epic], true)
+        store.toggleTask(epic, line: 1)
+        let counts = store.counts()
+        XCTAssertEqual(counts.openTasks, 1)
+        XCTAssertEqual(counts.importantOpenTasks, 1)
+        XCTAssertEqual(counts.importantOverdueTasks, 0)
+    }
+
+    func testALockedNoteShowsNoTasks() {
+        let store = makeStore()
+        let secret = store.createNote(text: "Secret plan\n- [ ] the hidden step")
+        store.passwordIterations = 1_000
+        XCTAssertTrue(store.createVault(password: "pw"))
+        XCTAssertEqual(store.encrypt([secret]), 1)
+        XCTAssertEqual(store.notes(filter: .tasks).map(\.id), [secret])
+        store.lock()
+        XCTAssertTrue(store.notes(filter: .tasks).isEmpty)
+        XCTAssertTrue(store.notes(filter: .all, search: "task:hidden").isEmpty)
+        XCTAssertEqual(store.counts().openTasks, 0)
+    }
+}
+
 final class RealLibrarySearchTests: XCTestCase {
     /// Times search on a real library when MYNOTES_LIBRARY points at a copy of notes.json; skipped otherwise.
     /// Prints counts and timings only, never what the notes say.

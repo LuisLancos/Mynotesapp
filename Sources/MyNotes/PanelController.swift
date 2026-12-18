@@ -53,6 +53,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private(set) var lastExternalAppBundleID: String?
 
     private static let sizeKey = "panelSize"
+    /// Where the panel was dragged to. While set, the panel opens there instead of under the menu bar icon.
+    private static let placeKey = "panelPlace"
     private static let statusItemName = "MyNotes"
 
     /// Where the menu bar icon sits on screen, if it has been placed.
@@ -173,7 +175,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func show() {
         store.sweep()
-        if !panel.isVisible { positionUnderStatusItem() }
+        if !panel.isVisible { position() }
         NSApp.unhideWithoutActivation()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -184,6 +186,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     func showForDrag() {
         guard !panel.isVisible else { return }
         store.sweep()
+        // Dropping needs the panel where the pointer is heading: under the icon.
         positionUnderStatusItem()
         panel.orderFrontRegardless()
         actions.panelDidOpen()
@@ -255,9 +258,56 @@ final class PanelController: NSObject, NSWindowDelegate {
         actions.panelDidClose()
     }
 
+    /// True while the panel opens where it was dragged to, rather than under the menu bar icon.
+    var hasOwnPlace: Bool { UserDefaults.standard.string(forKey: Self.placeKey) != nil }
+
+    /// True while the app itself places the panel, so that only your own moves are remembered.
+    private var placing = false
+
+    /// The panel was dragged by one of its bars, or resized by its left or bottom edge.
+    func windowDidMove(_ notification: Notification) {
+        guard !placing, panel.isVisible else { return }
+        rememberPlace()
+    }
+
+    private func rememberPlace() {
+        UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: Self.placeKey)
+        state.panelHasOwnPlace = true
+    }
+
+    /// Opens under the menu bar icon again from now on.
+    func forgetPlace() {
+        UserDefaults.standard.removeObject(forKey: Self.placeKey)
+        state.panelHasOwnPlace = false
+        if panel.isVisible { positionUnderStatusItem() }
+    }
+
+    /// Where the panel was dragged to last, if that place is still on a screen; otherwise under the icon.
+    private func position() {
+        if let saved = UserDefaults.standard.string(forKey: Self.placeKey) {
+            var frame = NSRectFromString(saved)
+            frame.size = panel.frame.size
+            // A screen that was unplugged takes its place with it.
+            if let screen = NSScreen.screens.first(where: { $0.visibleFrame.intersection(frame).width >= 200 && $0.visibleFrame.intersection(frame).height >= 120 }) {
+                let visible = screen.visibleFrame
+                frame.size.width = min(frame.width, visible.width)
+                frame.size.height = min(frame.height, visible.height)
+                frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
+                frame.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+                placing = true
+                panel.setFrame(frame, display: true)
+                placing = false
+                return
+            }
+        }
+        positionUnderStatusItem()
+    }
+
     private func positionUnderStatusItem() {
         guard let buttonWindow = statusItem.button?.window else {
+            placing = true
             panel.center()
+            placing = false
             return
         }
         let anchor = buttonWindow.frame
@@ -268,11 +318,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         var x = anchor.midX - size.width / 2
         x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8))
         let y = min(anchor.minY, visible.maxY) - size.height - 6
+        placing = true
         panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        placing = false
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
         UserDefaults.standard.set(NSStringFromSize(panel.frame.size), forKey: Self.sizeKey)
+        // Resizing by the left or bottom edge moves the panel too.
+        if hasOwnPlace { rememberPlace() }
     }
 
     @objc private func appResignedActive(_ notification: Notification) {

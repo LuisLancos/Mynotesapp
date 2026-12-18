@@ -205,6 +205,13 @@ public struct Note: Identifiable, Codable, Hashable {
     public var preview: String {
         let lines = nonEmptyLines
         guard lines.count > 1 else { return "" }
+        let line = String(lines[1])
+        // A task shows as a box and its words, not as "- [ ]".
+        if let match = Tasks.pattern.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) {
+            let ns = line as NSString
+            let done = ns.substring(with: match.range(at: 1)) != " "
+            return (done ? "☑ " : "☐ ") + ns.substring(with: match.range(at: 2)).replacingOccurrences(of: "**", with: "")
+        }
         return Self.withoutHeadingMarks(lines[1])
             .replacingOccurrences(of: "**", with: "")
     }

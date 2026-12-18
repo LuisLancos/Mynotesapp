@@ -166,6 +166,7 @@ struct FileViewerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .windowDragArea()
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -186,6 +187,7 @@ struct FileViewerView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+        .windowDragArea()
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }

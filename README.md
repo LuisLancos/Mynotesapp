@@ -5,12 +5,30 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 ## What it does
 
 - **Quick capture** — click the menu bar icon, or press `⌃⌥N` anywhere, and start typing. The first line is the title.
+- **Put the panel anywhere** — drag it by any of its top bars. It opens where you left it from then on; **Open Under the Menu Bar Icon Again** in the settings menu puts it back.
 - **Topics, groups and colours** — a note can be in several topics and several groups at once, and can carry a colour label. The tag button above a note ticks them and makes new topics. List notes by date edited, date created or title, and group the list by date created, topic or group.
 - **References inside the text** — paste a link, a file, a folder's path or a picture with `⌘V`, or drop one into a note. Each shows as a card right where you put it, with its own comment box, and pictures show as pictures. Drag a card by the handle at its top right to put it on another line (Backspace deletes it, cut and paste moves it too), drag the corner of a picture to make it larger or smaller, and write as many lines of comments as you like (`⌘↩` goes back to the note). A link shows a small preview picture of its website; **Show Previews of Websites** in the settings menu turns that off. A note can hold as many references as you like. `⌃⌥B` starts a note about the page open in your browser.
 - **Links to emails** — drag an email from Apple Mail into a note, or select it in Mail and choose **Add → Email Selected in Mail**. The card carries the subject and opens that message in Mail; it is a pointer to the message, not a copy of it. The Add menu asks Mail which email is selected, so macOS asks once whether MyNotes may do that.
 - **Pointers to files and folders** — a reference to a file keeps working after the file is renamed or moved on the same disk.
 - **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code and quotes, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
-- **Search** — `⌘F` looks through titles, the text of the notes, their cards (title, address and comment) and the names of topics and groups, ignoring case and accents. Several words find the notes that have all of them; notes with the words in the title come first. The list shows the line that was found, the words are marked in the note, and the first one is scrolled into view. A locked encrypted note is found by its title only.
+- **Search** — `⌘F` looks through titles, the text of the notes, their cards (title, address and comment) and the names of topics and groups, ignoring case and accents. Several words find the notes that have all of them, best matches first (words in the title count most, then the text, cards, tasks and topics; recent, starred and VIP notes get a small lift). The list shows the line that was found, the words are marked in the note, and the first one is scrolled into view. A locked encrypted note is found by its title only.
+- **Focused search** — narrow a search with fields, which the magnifying glass lists:
+
+  | Write | Finds notes |
+  |-------|-------------|
+  | `title:budget` | with "budget" in the title |
+  | `body:budget` | with "budget" in the text (not the title) |
+  | `card:example.com` | with a card whose title, address or comment has it |
+  | `topic:acme` | filed under a topic or group with that name |
+  | `task:invoice` | with a task that mentions "invoice" |
+  | `date:today`, `date:week`, `date:30d`, `date:dec`, `date:2026-11`, `date:18/12/2026` | edited that day or in that span |
+  | `date:1/12..18/12`, `date:>1/12`, `date:<1/12` | edited between, after or before (dates are day first) |
+  | `created:…` | made on that day or in that span (same forms as `date:`) |
+  | `task:open`, `task:done`, `task:overdue` | with tasks to do, done, or late |
+  | `due:week`, `due:20/12` | with tasks due then |
+  | `"two words"`, `-draft`, `-title:old` | with the phrase; without the word |
+- **Tasks** — any checklist line (`- [ ] Call the bank`) is a task. Click its box, or press `⇧⌘U`, to tick it; Return starts the next one, and Return on an empty one ends the list. End a task with `due:20/12` (or `due:tomorrow`, `due:2027-01-15`) to give it a date. The list and the bottom of a note show how many tasks are done; late ones are red.
+- **Task board** — **Tasks** in the sidebar shows every task still to do, note by note: each note is an epic with a progress bar and its open tasks under it. It shows your VIP and starred notes, or all of them, can show done tasks too, and has its own filter. Tick a task there, or click it to open the note at that line.
 - **Encrypted notes** — the padlock encrypts a note with your notes password (AES-256-GCM, key derived with PBKDF2). An encrypted note locks again as soon as you move to another note or the panel closes, and when the Mac sleeps or the screen locks. Deleting one, or setting it to disappear, asks for the password first. A locked note still shows its title, topics and groups, so it stays organised; only the title is stored without encryption, and **Show Titles of Locked Notes** in the settings menu turns that off. The password is not stored and cannot be recovered.
 - **VIP notes** — the crown keeps a note at the top of the list, whatever the sort order or grouping.
 - **Disappearing notes** — a note can vanish after an hour, a day, a week, a month, three months, a year, or on a date you pick.
@@ -28,6 +46,7 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 | `⌃⌥M` | Show or hide the panel |
 | `⌘N` | New note (panel open) |
 | `⌘V` | Paste a link, file or picture as a reference (`⌥⇧⌘V` pastes it as plain text) |
+| `⇧⌘U` | Tick or untick the tasks on the selected lines |
 | `⇧⌘S` | Save the open note as a file |
 | `⌘F` | Search notes; with a file showing, find in the file |
 | `⌘S` / `⌘W` | Save / close the file being shown |
@@ -62,5 +81,5 @@ Deleted notes wait in the Trash for 30 days. A disappearing note goes to the Tra
 
 ## Layout of the code
 
-- `Sources/MyNotesCore` — notes, storage, encryption, expiry, export, the Mini Note importer, the Markdown renderer and the syntax highlighter. No interface code; covered by the tests.
+- `Sources/MyNotesCore` — notes, storage, search (`SearchQuery.swift` reads the search field, `NotesStore` ranks the results), tasks (`Tasks.swift`), encryption, expiry, export, the Mini Note importer, the Markdown renderer and the syntax highlighter. No interface code; covered by the tests.
 - `Sources/MyNotes` — the menu bar panel (`Views/`), the file reader (`Reader/`) and the app wiring.

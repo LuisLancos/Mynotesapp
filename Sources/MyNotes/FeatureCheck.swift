@@ -283,6 +283,155 @@ enum FeatureCheck {
         runInTurn(steps)
     }
 
+    /// Moving the panel, tasks in a note, the task board and focused search. Run with MYNOTES_CHECK_TASKS set.
+    static func runTaskCheck(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {
+        let panel = panelController.panel
+        var steps: [(delay: TimeInterval, run: () -> Void)] = []
+        func step(_ delay: TimeInterval, _ run: @escaping () -> Void) { steps.append((delay, run)) }
+        func editor() -> NoteNSTextView? { find(NoteNSTextView.self, in: panel.contentView) }
+        func shot(_ name: String) { Snapshotter.capture(panel.contentView, to: out.appendingPathComponent(name + ".png")) }
+        func key(_ chars: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: panel.windowNumber, context: nil, characters: chars,
+                                                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+        }
+        /// What is under a point of the panel, counted from its top left.
+        func hit(_ x: CGFloat, fromTop y: CGFloat) -> String {
+            guard let content = panel.contentView else { return "-" }
+            let point = NSPoint(x: x, y: content.bounds.height - y)
+            guard let view = content.hitTest(point) else { return "nothing" }
+            return view is WindowDragArea.DragView ? "drag area" : String(describing: Swift.type(of: view)).prefix(30).description
+        }
+        var epic: UUID?
+        var other: UUID?
+        let defaults = UserDefaults.standard
+        let savedPlace = defaults.string(forKey: "panelPlace")
+        let savedScope = defaults.string(forKey: "taskScope")
+        step(1.0) {
+            defaults.removeObject(forKey: "panelPlace")
+            state.panelHasOwnPlace = false
+            state.pinned = true
+            state.sidebarVisible = true
+            panelController.show()
+            epic = actions.newNote(text: "Launch plan\n- [ ] Write the press release due:20/12\n- [x] Book the venue\n- [ ] Send invites due:1/12/2026")
+            other = actions.newNote(text: "Kitchen\n- [ ] Fix the tap")
+            if let epic { store.setStarred([epic], true) }
+            _ = actions.newNote(text: "Invoice\nfor the March work")
+            _ = actions.newNote(text: "Meeting notes\nWe talked about the invoice, the invoice and more invoices.")
+            if let epic { state.selection = [epic] }
+        }
+        // 1. The panel moves by its top bars, and opens again where it was put.
+        step(1.2) {
+            let width = panel.frame.width
+            print("CHECK drag areas: listBarGap=\(hit(state.sidebarWidth + 7 + state.listWidth - 120, fromTop: 20)) editorBarGap=\(hit(width - 260, fromTop: 20)) searchField=\(hit(state.sidebarWidth + 120, fromTop: 20)) noteText=\(hit(width - 300, fromTop: 200))")
+            let before = panel.frame.origin
+            panel.setFrameOrigin(NSPoint(x: before.x - 140, y: before.y - 90))
+            print("CHECK moved: remembered=\(defaults.string(forKey: "panelPlace") != nil) settingShown=\(state.panelHasOwnPlace)")
+            panelController.hide()
+            panelController.show()
+            let place = NSRectFromString(defaults.string(forKey: "panelPlace") ?? "")
+            print("CHECK reopened where it was put: \(abs(panel.frame.minX - place.minX) < 1 && abs(panel.frame.minY - place.minY) < 1) underIcon=\(abs(panel.frame.minX - before.x) < 1)")
+            panelController.forgetPlace()
+            print("CHECK back under the icon: \(abs(panel.frame.minX - before.x) < 1 && abs(panel.frame.minY - before.y) < 1) remembered=\(defaults.string(forKey: "panelPlace") != nil)")
+            state.selection = []
+            if let epic { state.selection = [epic] }
+        }
+        // 2. Tasks in the note: click a box, ⇧⌘U, Return carries the checklist on.
+        step(1.5) {
+            guard let view = editor(), let layout = view.layoutManager, let container = view.textContainer,
+                  let box = view.taskBox(onLineAt: ((view.string as NSString).range(of: "Write the press")).location) else { print("CHECK task box: NOT FOUND"); return }
+            panel.makeKeyAndOrderFront(nil)
+            let glyphs = layout.glyphRange(forCharacterRange: box, actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+            let inWindow = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            click(inWindow, in: panel)
+        }
+        step(1.0) {
+            let text = epic.flatMap { store.note($0)?.text } ?? ""
+            print("CHECK click a task box: ticked=\(text.contains("- [x] Write the press release")) progress=\(epic.flatMap { store.note($0) }.map { "\(store.taskProgress(of: $0).done)/\(store.taskProgress(of: $0).total)" } ?? "-")")
+            guard let view = editor() else { return }
+            let ns = view.string as NSString
+            let line = ns.range(of: "Send invites")
+            view.setSelectedRange(NSRange(location: line.location + 3, length: 0))
+            key("u", 32, [.command, .shift])
+        }
+        step(1.0) {
+            let text = epic.flatMap { store.note($0)?.text } ?? ""
+            print("CHECK ⇧⌘U: ticked=\(text.contains("- [x] Send invites"))")
+            guard let view = editor() else { return }
+            view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+            view.insertNewline(nil)
+            view.insertText("Order food", replacementRange: view.selectedRange())
+            view.insertNewline(nil)
+            view.insertNewline(nil)
+            view.insertText("After the list", replacementRange: view.selectedRange())
+        }
+        step(1.0) {
+            let text = epic.flatMap { store.note($0)?.text } ?? ""
+            print("CHECK Return in a checklist: newTask=\(text.contains("\n- [ ] Order food\n")) listEnded=\(text.hasSuffix("\nAfter the list")) undo=\(editor()?.undoManager?.canUndo ?? false)")
+            shot("t1-tasks-in-note")
+            // Untick the press release again for the board.
+            if let epic { store.toggleTask(epic, line: 1) }
+        }
+        // 3. The task board: VIP and starred notes first, then all of them.
+        step(0.8) {
+            defaults.set(TaskScope.important.rawValue, forKey: "taskScope")
+            state.filter = .tasks
+        }
+        step(1.5) {
+            let counts = store.counts()
+            print("CHECK task board: important open=\(counts.importantOpenTasks) late=\(counts.importantOverdueTasks) all open=\(counts.openTasks) noteEditorGone=\(editor() == nil)")
+            shot("t2-task-board")
+            defaults.set(TaskScope.all.rawValue, forKey: "taskScope")
+        }
+        step(1.2) {
+            shot("t3-task-board-all")
+            if let other { store.toggleTask(other, line: 1) }
+            print("CHECK tick from the board: kitchenDone=\(other.flatMap { store.note($0)?.text.contains("- [x] Fix the tap") } ?? false) openNow=\(store.counts().openTasks)")
+            // A task clicked on the board opens its note at that line.
+            if let epic {
+                state.filter = .all
+                state.selection = [epic]
+                state.revealLine = (epic, 3)
+            }
+        }
+        step(1.5) {
+            let view = editor()
+            let ns = (view?.string ?? "") as NSString
+            let caret = view?.selectedRange().location ?? -1
+            let lineOfCaret = ns.substring(to: max(0, min(caret, ns.length))).components(separatedBy: "\n").count - 1
+            print("CHECK open at a task: caretOnLine=\(lineOfCaret) cleared=\(state.revealLine == nil)")
+        }
+        // 4. Focused search.
+        step(0.5) {
+            func titles(_ search: String) -> [String] { store.notes(filter: .all, search: search).map(\.title) }
+            print("CHECK search anywhere: \(titles("invoice"))")
+            print("CHECK search title: \(titles("title:invoice"))  body: \(titles("body:invoice"))  date:today=\(titles("date:today").count) date:last-year=\(titles("date:last-year").count)")
+            print("CHECK search tasks: open=\(titles("task:open")) overdue=\(titles("task:overdue")) due:week=\(titles("due:20/12"))")
+            state.search = "body:invoice"
+        }
+        step(1.2) {
+            shot("t4-search-body")
+            state.search = "task:open"
+        }
+        step(1.2) {
+            shot("t5-search-tasks")
+            state.search = "date:soon"
+        }
+        step(1.0) {
+            shot("t6-search-problem")
+            state.search = ""
+            if let savedScope { defaults.set(savedScope, forKey: "taskScope") } else { defaults.removeObject(forKey: "taskScope") }
+            if let savedPlace { defaults.set(savedPlace, forKey: "panelPlace") } else { defaults.removeObject(forKey: "panelPlace") }
+        }
+        step(0.5) { NSApp.terminate(nil) }
+        runInTurn(steps)
+    }
+
     /// Search, as it shows in the panel: what is found, the line shown for it, the marks in the note.
     /// Run with MYNOTES_CHECK_SEARCH set.
     static func runSearchCheck(out: URL, panelController: PanelController, state: AppState, store: NotesStore, actions: AppActions) {

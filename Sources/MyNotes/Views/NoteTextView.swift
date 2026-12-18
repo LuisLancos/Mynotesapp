@@ -70,6 +70,9 @@ struct NoteTextView: NSViewRepresentable {
     /// Things to add at the cursor, sent by the buttons above the note.
     var incoming: [IncomingItem] = []
     var incomingToken = 0
+    /// A line to bring into view with the cursor at its end, then `onRevealed` is called.
+    var revealLine: Int?
+    var onRevealed: (() -> Void)?
     /// The words being searched for: they are marked in the text, and the first one is brought into view.
     var highlight: [String] = []
     /// The card to bring into view when the words are in a card and not in the text.
@@ -160,6 +163,23 @@ struct NoteTextView: NSViewRepresentable {
         // A card may have grown or shrunk (a longer comment, a new title).
         DispatchQueue.main.async { textView.layoutCards() }
         let coordinator = context.coordinator
+        if let line = revealLine {
+            let done = onRevealed
+            DispatchQueue.main.async {
+                let ns = textView.string as NSString
+                var location = 0
+                for _ in 0..<line where location < ns.length {
+                    location = NSMaxRange(ns.lineRange(for: NSRange(location: location, length: 0)))
+                }
+                let range = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+                let end = NSMaxRange(range) - (ns.substring(with: range).hasSuffix("\n") ? 1 : 0)
+                textView.window?.makeFirstResponder(textView)
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+                textView.scrollRangeToVisible(range)
+                textView.showFindIndicator(for: range)
+                done?()
+            }
+        }
         if coordinator.lastHighlight != highlight || (replaced && !highlight.isEmpty) {
             let changed = coordinator.lastHighlight != highlight
             coordinator.lastHighlight = highlight
@@ -764,6 +784,107 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         setSelectedRange(select)
     }
 
+    // MARK: Tasks
+
+    /// The "[ ]" or "[x]" of the task on the line that holds `index`, if that line is a task.
+    func taskBox(onLineAt index: Int) -> NSRange? {
+        let ns = string as NSString
+        guard index >= 0, index <= ns.length else { return nil }
+        let line = ns.lineRange(for: NSRange(location: index, length: 0))
+        let text = ns.substring(with: line).trimmingCharacters(in: .newlines)
+        guard let match = Tasks.pattern.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) else { return nil }
+        return NSRange(location: line.location + match.range(at: 1).location - 1, length: 3)
+    }
+
+    /// The task box under a point of the view, if there is one there.
+    private func taskBox(at point: NSPoint) -> NSRange? {
+        guard let layout = layoutManager, let container = textContainer, !string.isEmpty else { return nil }
+        let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: inContainer, in: container)
+        let index = layout.characterIndexForGlyph(at: glyph)
+        guard let box = taskBox(onLineAt: index) else { return nil }
+        let glyphs = layout.glyphRange(forCharacterRange: box, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+            .insetBy(dx: -4, dy: -3)
+        return rect.contains(point) ? box : nil
+    }
+
+    /// Ticks the tasks on the lines of `range`, or unticks them when they are all ticked already.
+    /// Returns false when none of those lines is a task.
+    @discardableResult
+    func toggleTasks(in range: NSRange) -> Bool {
+        let ns = string as NSString
+        var boxes: [NSRange] = []
+        var location = ns.lineRange(for: NSRange(location: range.location, length: 0)).location
+        let end = NSMaxRange(range)
+        repeat {
+            let line = ns.lineRange(for: NSRange(location: location, length: 0))
+            if let box = taskBox(onLineAt: line.location) { boxes.append(box) }
+            location = NSMaxRange(line)
+        } while location < end && location < ns.length
+        guard !boxes.isEmpty else { return false }
+        let allDone = boxes.allSatisfy { ns.substring(with: $0).lowercased() == "[x]" }
+        let mark = allDone ? " " : "x"
+        let selection = selectedRange()
+        for box in boxes.reversed() {
+            let inside = NSRange(location: box.location + 1, length: 1)
+            if ns.substring(with: inside).lowercased() == mark { continue }
+            replace(inside, with: mark, select: selection)
+        }
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // A click on a task's box ticks it; anywhere else in the line edits as usual.
+        if isEditable, event.clickCount == 1, event.modifierFlags.intersection([.shift, .command, .option]).isEmpty,
+           let box = taskBox(at: convert(event.locationInWindow, from: nil)) {
+            window?.makeFirstResponder(self)
+            toggleTasks(in: NSRange(location: box.location, length: 0))
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⇧⌘U ticks or unticks the tasks on the selected lines, as in Apple Notes.
+        if isEditable, window?.firstResponder === self,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "u" {
+            if !toggleTasks(in: selectedRange()) { NSSound.beep() }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private static let listStart = try! NSRegularExpression(pattern: #"^([ \t]*)([-*+]|\d+\.)( \[[ xX]\])? "#)
+
+    /// Return in a list carries the list on: a new task, bullet or number. Return on an empty item ends the list.
+    override func insertNewline(_ sender: Any?) {
+        let caret = selectedRange()
+        guard isEditable, !hasMarkedText(), caret.length == 0 else { return super.insertNewline(sender) }
+        let ns = string as NSString
+        let line = ns.lineRange(for: NSRange(location: caret.location, length: 0))
+        let before = ns.substring(with: NSRange(location: line.location, length: caret.location - line.location))
+        guard let match = Self.listStart.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) else {
+            return super.insertNewline(sender)
+        }
+        let lineText = ns.substring(with: line).trimmingCharacters(in: .newlines)
+        let prefixLength = match.range.length
+        let rest = (lineText as NSString).substring(from: min(prefixLength, (lineText as NSString).length))
+        if rest.trimmingCharacters(in: .whitespaces).isEmpty {
+            // Nothing written after the mark: take the mark away and stop the list.
+            replace(NSRange(location: line.location, length: prefixLength), with: "", select: NSRange(location: line.location, length: 0))
+            return
+        }
+        let b = before as NSString
+        let indent = b.substring(with: match.range(at: 1))
+        var mark = b.substring(with: match.range(at: 2))
+        if let number = Int(mark.dropLast()) { mark = "\(number + 1)." }
+        let box = match.range(at: 3).location != NSNotFound ? " [ ]" : ""
+        insertText("\n" + indent + mark + box + " ", replacementRange: caret)
+    }
+
     func applyFormat(_ command: FormatCommand) {
         guard isEditable else { return }
         window?.makeFirstResponder(self)
@@ -863,6 +984,8 @@ enum NoteTextStyle {
     private static let quote = regex(#"^>[ \t]?.*$"#, .anchorsMatchLines)
     private static let doneTask = regex(#"^[ \t]*[-*] \[[xX]\] .*$"#, .anchorsMatchLines)
     private static let listMark = regex(#"^[ \t]*([-*+]|\d+\.)(?: \[[ xX]\])? "#, .anchorsMatchLines)
+    private static let taskBox = regex(#"^[ \t]*(?:[-*+]|\d+\.) (\[[ xX]\]) "#, .anchorsMatchLines)
+    private static let boxFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .semibold)
     private static let codeSpan = regex(#"`[^`\n]+`"#)
     private static let codeBlock = regex(#"^```[^\n]*\n[\s\S]*?^```[ \t]*$"#, .anchorsMatchLines)
 
@@ -914,6 +1037,11 @@ enum NoteTextStyle {
             listMark?.enumerateMatches(in: text, range: full) { match, _, _ in
                 guard let match else { return }
                 storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: match.range)
+            }
+            // The box of a task can be clicked: it shows the hand and stands out a little.
+            taskBox?.enumerateMatches(in: text, range: full) { match, _, _ in
+                guard let match else { return }
+                storage.addAttributes([.font: boxFont, .cursor: NSCursor.pointingHand], range: match.range(at: 1))
             }
             doneTask?.enumerateMatches(in: text, range: full) { match, _, _ in
                 guard let match else { return }

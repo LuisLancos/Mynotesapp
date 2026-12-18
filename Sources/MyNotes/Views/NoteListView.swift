@@ -9,17 +9,19 @@ struct NoteListView: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        let notes = store.notes(filter: state.filter, search: state.search, sort: state.sort)
-        let words = SearchText.words(state.search)
+        let query = SearchQuery.parse(state.search, now: store.now(), calendar: store.calendar)
+        let notes = store.notes(filter: state.filter, query: query, sort: state.sort)
+        let words = query.highlightWords
         // How many more notes the search finds outside the part of the library that is on show.
         let elsewhere: Int = {
-            guard !words.isEmpty else { return 0 }
+            guard !query.isEmpty else { return 0 }
             switch state.filter {
             case .all, .trash: return 0
-            default: return max(0, store.notes(filter: .all, search: state.search).count - notes.count)
+            default: return max(0, store.notes(filter: .all, query: query).count - notes.count)
             }
         }()
-        let sections = store.sections(notes, grouping: state.grouping)
+        // Best matches first: grouping by date or topic would split that order up.
+        let sections = store.sections(notes, grouping: query.positiveTerms.isEmpty ? state.grouping : .none)
         let topicNames = store.topicNames
         let now = store.now()
         let showTopic: Bool = {
@@ -29,6 +31,14 @@ struct NoteListView: View {
 
         VStack(spacing: 0) {
             header
+            if !query.problems.isEmpty {
+                Label(query.problems.joined(separator: " "), systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+            }
             Divider()
             if notes.isEmpty {
                 emptyState(elsewhere: elsewhere)
@@ -36,11 +46,11 @@ struct NoteListView: View {
                 ScrollViewReader { proxy in
                 List(selection: $state.selection) {
                     ForEach(sections) { section in
-                        if state.grouping == .none {
-                            rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words)
+                        if section.title.isEmpty {
+                            rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words, query: query)
                         } else {
                             Section("\(section.title) · \(section.notes.count)") {
-                                rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words)
+                                rows(section.notes, topicNames: topicNames, now: now, showTopic: showTopic, words: words, query: query)
                             }
                         }
                     }
@@ -69,18 +79,61 @@ struct NoteListView: View {
         }
     }
 
+    /// The magnifying glass: a menu of the ways to narrow a search, each added to the search field.
+    private var searchHelp: some View {
+        Menu {
+            Section("Search only in") {
+                Button("Titles — title:") { addToSearch("title:") }
+                Button("The text of notes — body:") { addToSearch("body:") }
+                Button("Cards: links, files, emails — card:") { addToSearch("card:") }
+                Button("Topic and group names — topic:") { addToSearch("topic:") }
+                Button("Tasks — task:") { addToSearch("task:") }
+            }
+            Section("Edited or created") {
+                Button("Edited today — date:today") { addToSearch("date:today") }
+                Button("Edited this week — date:week") { addToSearch("date:week") }
+                Button("Edited in the last 30 days — date:30d") { addToSearch("date:30d") }
+                Button("Edited between two dates — date:1/12..18/12") { addToSearch("date:1/12..18/12") }
+                Button("Created this month — created:month") { addToSearch("created:month") }
+            }
+            Section("Tasks") {
+                Button("Notes with tasks to do — task:open") { addToSearch("task:open") }
+                Button("Notes with late tasks — task:overdue") { addToSearch("task:overdue") }
+                Button("Tasks due this week — due:week") { addToSearch("due:week") }
+            }
+            Divider()
+            Text("Other words are looked for anywhere; every one must be found.")
+            Text("\"Quotes\" keep words together; -word leaves out notes that have it.")
+        } label: {
+            Image(systemName: "magnifyingglass")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.secondary)
+        .help("Ways to narrow the search")
+    }
+
+    private func addToSearch(_ part: String) {
+        let current = state.search.trimmingCharacters(in: .whitespaces)
+        state.search = current.isEmpty ? part : current + " " + part
+        searchFocused = true
+    }
+
     private func reveal(_ proxy: ScrollViewProxy) {
         guard state.selection.count == 1, let id = state.selection.first else { return }
         DispatchQueue.main.async { proxy.scrollTo(id) }
     }
 
-    private func rows(_ notes: [Note], topicNames: [UUID: String], now: Date, showTopic: Bool, words: [String]) -> some View {
+    private func rows(_ notes: [Note], topicNames: [UUID: String], now: Date, showTopic: Bool, words: [String], query: SearchQuery) -> some View {
         ForEach(notes) { note in
             NoteRow(
                 note: note,
                 topicName: showTopic ? filedUnder(note, topicNames: topicNames) : nil,
                 now: now,
                 words: words,
+                match: query.isEmpty ? nil : note.searchMatch(query: query, now: store.now(), calendar: store.calendar),
+                progress: store.taskProgress(of: note),
                 toggleStar: { store.setStarred([note.id], !note.starred) }
             )
             .tag(note.id)
@@ -105,8 +158,8 @@ struct NoteListView: View {
             .help("Show or hide topics")
 
             HStack(spacing: 5) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search", text: $state.search)
+                searchHelp
+                TextField("Search   title: body: date: task:", text: $state.search)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                 if !state.search.isEmpty {
@@ -159,6 +212,7 @@ struct NoteListView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
+        .windowDragArea()
     }
 
     private func emptyState(elsewhere: Int) -> some View {
@@ -205,6 +259,7 @@ struct NoteListView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
+        .windowDragArea()
     }
 }
 
@@ -214,6 +269,10 @@ struct NoteRow: View {
     let now: Date
     /// The words being searched for, marked wherever the row shows them.
     var words: [String] = []
+    /// Where the search found the note.
+    var match: SearchMatch?
+    /// How far the note's tasks have got.
+    var progress = TaskProgress()
     let toggleStar: () -> Void
 
     /// The text with the searched words marked.
@@ -275,8 +334,14 @@ struct NoteRow: View {
                 }
                 let preview = note.preview
                 // While searching, the line that has the match takes the place of the usual second line.
-                if let match = note.searchMatch(words: words), match.place != .title {
+                if let match, match.place != .title {
                     HStack(spacing: 4) {
+                        if match.place == .task {
+                            Image(systemName: "square")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .help("Found in a task of this note")
+                        }
                         if match.place == .card {
                             Image(systemName: "paperclip")
                                 .font(.caption)
@@ -294,8 +359,15 @@ struct NoteRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if note.expiresAt != nil || !note.references.isEmpty || topicName != nil {
+                if note.expiresAt != nil || !note.references.isEmpty || topicName != nil || !progress.isEmpty {
                     HStack(spacing: 8) {
+                        if !progress.isEmpty {
+                            Label("\(progress.done)/\(progress.total)", systemImage: progress.open == 0 ? "checkmark.circle.fill" : "checklist")
+                                .foregroundStyle(progress.overdue > 0 ? Color.red : progress.open == 0 ? Color.green : Color.secondary)
+                                .help(progress.overdue > 0
+                                      ? "\(progress.done) of \(progress.total) tasks done, \(progress.overdue) late"
+                                      : "\(progress.done) of \(progress.total) tasks done")
+                        }
                         if let topicName {
                             Label(topicName, systemImage: "tag")
                                 .foregroundStyle(.secondary)
