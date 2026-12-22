@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The formatting buttons above a note. Each one writes plain Markdown marks into the text.
 enum FormatCommand {
-    case bold, italic, strike, code, heading, bullet, checkbox, quote
+    case bold, italic, strike, code, heading, bullet, checkbox, quote, table
 }
 
 /// What a card can ask of the text it sits in.
@@ -394,6 +394,7 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
 
     /// Replaces everything in the view. Not an edit: nothing is recorded for Undo.
     func setMarkedString(_ text: String, references: Set<UUID>) {
+        editedTable = nil
         textStorage?.setAttributedString(attributed(fromMarked: text) { references.contains($0) })
         undoManager?.removeAllActions()
         layoutCards()
@@ -663,12 +664,22 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
 
     override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
         let range = selectedRange()
-        guard hasCards(in: range) else { return super.writeSelection(to: pboard, types: types) }
-        // MyNotes reads the marks back as cards; other apps get each reference as a line of text.
-        let marked = markedString(in: range)
-        pboard.declareTypes([Self.markedTextType, .string], owner: nil)
+        guard range.length > 0 else { return super.writeSelection(to: pboard, types: types) }
+        // MyNotes reads its own copy back exactly, cards and all. Apps that take plain text get the Markdown,
+        // with each card as a line of text; apps that take formatting (Word, Mail, Pages) get it formatted,
+        // tables as tables, as the Formatted view shows it.
+        let marked = hasCards(in: range) ? markedString(in: range) : (string as NSString).substring(with: range)
+        let plain = ReferenceMarks.replacing(in: marked) { self.describeReference?($0) }
+        let rich = PastedText.richCopy(ofMarkdown: plain)
+        var kinds: [NSPasteboard.PasteboardType] = [Self.markedTextType, .string]
+        if rich != nil { kinds += [.html, .rtf] }
+        pboard.declareTypes(kinds, owner: nil)
         pboard.setString(marked, forType: Self.markedTextType)
-        pboard.setString(ReferenceMarks.replacing(in: marked) { self.describeReference?($0) }, forType: .string)
+        pboard.setString(plain, forType: .string)
+        if let rich {
+            pboard.setString(rich.html, forType: .html)
+            if let rtf = rich.rtf { pboard.setData(rtf, forType: .rtf) }
+        }
         return true
     }
 
@@ -704,8 +715,64 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
             insertMarked(marked)
             return
         }
+        if isEditable, let markdown = formattedPaste(from: pasteSource) {
+            insertBlock(markdown)
+            return
+        }
         if takeIncoming(from: pasteSource) { return }
+        if pasteSource != NSPasteboard.general {
+            readSelection(from: pasteSource)
+            return
+        }
         super.paste(sender)
+    }
+
+    /// What other apps copied, as Markdown: formatting and tables from rich text or HTML, and tables from
+    /// Markdown or tab-separated text. Nil for plain text, which pastes as it always has.
+    /// (Edit → Paste and Match Style pastes the plain words.)
+    func formattedPaste(from pasteboard: NSPasteboard) -> String? {
+        let width = tableWidthInCharacters
+        if let html = pasteboard.data(forType: .html), let markdown = PastedText.markdown(html: html, maxWidth: width) {
+            return markdown
+        }
+        if let rtf = pasteboard.data(forType: .rtf), let markdown = PastedText.markdown(rtf: rtf, maxWidth: width) {
+            return markdown
+        }
+        if pasteboard.availableType(from: [.html, .rtf]) == nil, let plain = pasteboard.string(forType: .string),
+           let markdown = PastedText.markdown(plain: plain, maxWidth: width) {
+            return markdown
+        }
+        return nil
+    }
+
+    /// How many letters of a table fit across the note, so a pasted table is lined up only when it fits.
+    var tableWidthInCharacters: Int {
+        let advance = ("0" as NSString).size(withAttributes: [.font: NoteTextStyle.tableFont]).width
+        let width = (textContainer?.size.width ?? 600) - 2 * (textContainer?.lineFragmentPadding ?? 5)
+        return max(20, Int(width / max(advance, 1)))
+    }
+
+    /// Puts Markdown in at the cursor. A table or heading gets its own lines, so it reads as one.
+    func insertBlock(_ markdown: String) {
+        let ns = string as NSString
+        let range = selectedRange()
+        let lineStart = ns.lineRange(for: NSRange(location: range.location, length: 0)).location
+        let before = ns.substring(with: NSRange(location: lineStart, length: range.location - lineStart))
+        let startsBlock = markdown.hasPrefix("|") || markdown.hasPrefix("#")
+        var text = markdown
+        if startsBlock, !before.trimmingCharacters(in: .whitespaces).isEmpty {
+            text = "\n\n" + text
+        } else if startsBlock, lineStart > 0 {
+            let previous = ns.lineRange(for: NSRange(location: lineStart - 1, length: 0))
+            if !ns.substring(with: previous).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = "\n" + text }
+        }
+        let end = NSMaxRange(range)
+        let rest = end < ns.length ? ns.substring(with: ns.lineRange(for: NSRange(location: end, length: 0))) : ""
+        if markdown.contains("\n|") || markdown.hasPrefix("|"), markdown.components(separatedBy: "\n").last?.hasPrefix("|") == true,
+           !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text += "\n\n"
+        }
+        insertText(text, replacementRange: range)
     }
 
     // MARK: Drag and drop
@@ -846,6 +913,224 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         super.mouseDown(with: event)
     }
 
+    // MARK: Tables
+
+    /// Where the cursor is in a table: the table's lines, which row (-1 the header, 0 the first row under
+    /// it) and which column.
+    struct TableSpot {
+        var lines: Range<Int>
+        var lineStarts: [Int]
+        var table: MarkdownTable
+        var row: Int
+        var column: Int
+        /// The characters of the whole table, from its first letter to its last.
+        var range: NSRange
+    }
+
+    func tableSpot(at index: Int) -> TableSpot? {
+        let ns = string as NSString
+        let lines = string.components(separatedBy: "\n")
+        var starts: [Int] = []
+        var at = 0
+        for line in lines {
+            starts.append(at)
+            at += (line as NSString).length + 1
+        }
+        guard let lineIndex = starts.lastIndex(where: { $0 <= index }),
+              let block = MarkdownTable.block(containing: lineIndex, in: lines),
+              let table = MarkdownTable.parse(Array(lines[block])) else { return nil }
+        let offset = index - starts[lineIndex]
+        let cells = MarkdownTable.cellRanges(inLine: lines[lineIndex])
+        let column = cells.lastIndex { $0.location <= offset } ?? 0
+        let last = block.upperBound - 1
+        let range = NSRange(location: starts[block.lowerBound], length: starts[last] + (lines[last] as NSString).length - starts[block.lowerBound])
+        guard NSMaxRange(range) <= ns.length else { return nil }
+        let row = lineIndex - block.lowerBound
+        return TableSpot(lines: block, lineStarts: starts, table: table, row: row == 0 ? -1 : max(0, row - 2),
+                         column: min(column, table.columnCount - 1), range: range)
+    }
+
+    /// Writes the table back laid out neatly, with the cursor on a cell's words (all of them selected, so
+    /// typing replaces them). Tables holding cards are left as they are.
+    private func writeTable(_ table: MarkdownTable, over spot: TableSpot, selectRow row: Int, column: Int) {
+        let ns = string as NSString
+        guard !ns.substring(with: spot.range).contains("\u{FFFC}") else { NSSound.beep(); return }
+        let text = table.markdown(maxWidth: tableWidthInCharacters)
+        let lines = text.components(separatedBy: "\n")
+        let lineIndex = row < 0 ? 0 : min(row + 2, lines.count - 1)
+        var lineStart = spot.range.location
+        for line in lines.prefix(lineIndex) { lineStart += (line as NSString).length + 1 }
+        let cells = MarkdownTable.cellRanges(inLine: lines[lineIndex])
+        let cell = cells[min(max(column, 0), cells.count - 1)]
+        let words = (lines[lineIndex] as NSString).substring(with: cell)
+        let leading = words.prefix { $0 == " " }.count
+        let trimmed = words.trimmingCharacters(in: .whitespaces)
+        let select = NSRange(location: lineStart + cell.location + min(leading, max(cell.length, 0)), length: (trimmed as NSString).length)
+        if ns.substring(with: spot.range) == text {
+            setSelectedRange(select)
+        } else {
+            replace(spot.range, with: text, select: select)
+        }
+        scrollRangeToVisible(select)
+    }
+
+    /// The table being typed in, lined up again once the cursor leaves it.
+    private var editedTable: NSRange?
+    private var tidyingTable = false
+
+    override func didChangeText() {
+        super.didChangeText()
+        if !tidyingTable, let spot = tableSpot(at: selectedRange().location) { editedTable = spot.range }
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        guard !stillSelecting, !tidyingTable, let edited = editedTable else { return }
+        let caret = selectedRange().location
+        if let here = tableSpot(at: caret), here.range.location == edited.location { return }   // still in it
+        editedTable = nil
+        guard edited.location <= (string as NSString).length, let old = tableSpot(at: edited.location),
+              old.range.location == edited.location else { return }
+        let ns = string as NSString
+        let current = ns.substring(with: old.range)
+        let text = old.table.markdown(maxWidth: tableWidthInCharacters)
+        guard text != current, !current.contains("\u{FFFC}") else { return }
+        tidyingTable = true
+        defer { tidyingTable = false }
+        let selection = selectedRange()
+        let change = (text as NSString).length - old.range.length
+        let keep = selection.location >= NSMaxRange(old.range)
+            ? NSRange(location: selection.location + change, length: selection.length) : selection
+        replace(old.range, with: text, select: keep)
+    }
+
+    /// Tab goes to the next cell (a new row after the last one); ⇧Tab to the one before.
+    private func moveInTable(forward: Bool) -> Bool {
+        guard let spot = tableSpot(at: selectedRange().location) else { return false }
+        var table = spot.table
+        var row = spot.row, column = spot.column + (forward ? 1 : -1)
+        if column >= table.columnCount {
+            column = 0
+            row += 1
+            if row >= table.rows.count { table.insertRow(after: table.rows.count - 1) }
+        } else if column < 0 {
+            if row < 0 { column = 0 } else { column = table.columnCount - 1; row -= 1 }
+        }
+        writeTable(table, over: spot, selectRow: row, column: column)
+        return true
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if isEditable, moveInTable(forward: true) { return }
+        super.insertTab(sender)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        if isEditable, moveInTable(forward: false) { return }
+        super.insertBacktab(sender)
+    }
+
+    /// Return in a table starts a new row under the cursor's; Return on an empty last row leaves the table.
+    private func newlineInTable() -> Bool {
+        guard selectedRange().length == 0, let spot = tableSpot(at: selectedRange().location) else { return false }
+        var table = spot.table
+        if spot.row == table.rows.count - 1, spot.row >= 0, table.rows[spot.row].allSatisfy(\.isEmpty) {
+            table.removeRow(spot.row)
+            let text = table.markdown(maxWidth: tableWidthInCharacters)
+            let after = NSRange(location: spot.range.location + (text as NSString).length + 2, length: 0)
+            replace(spot.range, with: text + "\n\n", select: after)
+            // An empty line was already there: don't leave two.
+            let ns = string as NSString
+            if NSMaxRange(after) < ns.length, ns.character(at: after.location) == 10 {
+                replace(NSRange(location: after.location, length: 1), with: "", select: after)
+            }
+            return true
+        }
+        table.insertRow(after: spot.row)
+        writeTable(table, over: spot, selectRow: spot.row + 1, column: 0)
+        return true
+    }
+
+    /// A new table with three columns and two rows, the first heading selected to type over.
+    func insertNewTable() {
+        let table = MarkdownTable(header: ["Column 1", "Column 2", "Column 3"], rows: [["", "", ""], ["", "", ""]])
+        let start = selectedRange().location
+        insertBlock(table.markdown())
+        let ns = string as NSString
+        let found = ns.range(of: "Column 1", options: [], range: NSRange(location: start, length: ns.length - start))
+        if found.location != NSNotFound { setSelectedRange(found) }
+    }
+
+    /// The Table submenu for the table under the cursor: rows, columns, tidy.
+    func tableItem(at index: Int) -> NSMenuItem? {
+        guard tableSpot(at: index) != nil else { return nil }
+        let sub = NSMenu(title: "Table")
+        let actions: [(String, TableEdit)] = [
+            ("Add Row Above", .rowAbove), ("Add Row Below", .rowBelow),
+            ("Add Column Left", .columnLeft), ("Add Column Right", .columnRight),
+            ("Delete Row", .deleteRow), ("Delete Column", .deleteColumn),
+            ("Tidy Table", .tidy),
+        ]
+        for (i, (title, edit)) in actions.enumerated() {
+            if i == 2 || i == 4 || i == 6 { sub.addItem(.separator()) }
+            let item = NSMenuItem(title: title, action: #selector(editTableFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = TableEditChoice(index: index, edit: edit)
+            sub.addItem(item)
+        }
+        let item = NSMenuItem(title: "Table", action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "tablecells", accessibilityDescription: nil)
+        item.submenu = sub
+        return item
+    }
+
+    enum TableEdit { case rowAbove, rowBelow, columnLeft, columnRight, deleteRow, deleteColumn, tidy }
+
+    final class TableEditChoice: NSObject {
+        let index: Int
+        let edit: TableEdit
+        init(index: Int, edit: TableEdit) {
+            self.index = index
+            self.edit = edit
+        }
+    }
+
+    @objc func editTableFromMenu(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? TableEditChoice else { return }
+        editTable(choice.edit, at: choice.index)
+    }
+
+    func editTable(_ edit: TableEdit, at index: Int) {
+        guard let spot = tableSpot(at: index) else { return }
+        var table = spot.table
+        var row = spot.row, column = spot.column
+        switch edit {
+        case .rowAbove:
+            table.insertRow(after: max(row, 0) - 1)
+            row = max(row, 0)
+        case .rowBelow:
+            table.insertRow(after: row)
+            row += 1
+        case .columnLeft:
+            table.insertColumn(after: column - 1)
+        case .columnRight:
+            table.insertColumn(after: column)
+            column += 1
+        case .deleteRow:
+            if row < 0 { NSSound.beep(); return }
+            table.removeRow(row)
+            row = min(row, table.rows.count - 1)
+        case .deleteColumn:
+            if table.columnCount == 1 { NSSound.beep(); return }
+            table.removeColumn(column)
+            column = min(column, table.columnCount - 1)
+        case .tidy:
+            break
+        }
+        writeTable(table, over: spot, selectRow: row, column: column)
+        undoManager?.setActionName("Table")
+    }
+
     // MARK: Due dates
 
     /// Right-click on a task: a Due Date menu to give it a date, change it or take it away.
@@ -855,9 +1140,10 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         let point = convert(event.locationInWindow, from: nil)
         let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         let index = layout.characterIndexForGlyph(at: layout.glyphIndex(for: inContainer, in: container))
-        guard let item = dueDateItem(forLineAt: index) else { return menu }
-        menu.insertItem(item, at: 0)
-        menu.insertItem(.separator(), at: 1)
+        let extra = [dueDateItem(forLineAt: index), tableItem(at: index)].compactMap { $0 }
+        guard !extra.isEmpty else { return menu }
+        for (i, item) in extra.enumerated() { menu.insertItem(item, at: i) }
+        menu.insertItem(.separator(), at: extra.count)
         return menu
     }
 
@@ -971,6 +1257,7 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
     override func insertNewline(_ sender: Any?) {
         let caret = selectedRange()
         guard isEditable, !hasMarkedText(), caret.length == 0 else { return super.insertNewline(sender) }
+        if newlineInTable() { return }
         let ns = string as NSString
         let line = ns.lineRange(for: NSRange(location: caret.location, length: 0))
         let before = ns.substring(with: NSRange(location: line.location, length: caret.location - line.location))
@@ -1013,6 +1300,7 @@ final class NoteNSTextView: NSTextView, NSLayoutManagerDelegate {
         case .bullet: toggleLinePrefix("- ")
         case .checkbox: toggleLinePrefix("- [ ] ")
         case .quote: toggleLinePrefix("> ")
+        case .table: insertNewTable()
         }
     }
 
@@ -1098,6 +1386,8 @@ enum NoteTextStyle {
     private static let boldFont = NSFont.systemFont(ofSize: 14, weight: .bold)
     private static let italicFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 14), toHaveTrait: .italicFontMask)
     private static let codeFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+    static let tableFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+    private static let tableHeaderFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
 
     private static let paragraph: NSParagraphStyle = {
         let p = NSMutableParagraphStyle()
@@ -1213,6 +1503,37 @@ enum NoteTextStyle {
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: match.range(at: 2))
                 storage.addAttribute(.foregroundColor, value: faint, range: match.range(at: 1))
                 storage.addAttribute(.foregroundColor, value: faint, range: match.range(at: 3))
+            }
+            // Tables are drawn in a fixed-width font so their columns line up, the header in bold and the
+            // pipes and the line under the header faint.
+            let lines = text.components(separatedBy: "\n")
+            var starts: [Int] = []
+            var at = 0
+            for line in lines {
+                starts.append(at)
+                at += (line as NSString).length + 1
+            }
+            for block in MarkdownTable.blocks(in: lines) {
+                for index in block {
+                    let range = NSRange(location: starts[index], length: (lines[index] as NSString).length)
+                    let isHeader = index == block.lowerBound, isRule = index == block.lowerBound + 1
+                    storage.addAttribute(.font, value: isHeader ? tableHeaderFont : tableFont, range: range)
+                    if isRule {
+                        storage.addAttribute(.foregroundColor, value: faint, range: range)
+                        continue
+                    }
+                    let cells = MarkdownTable.cellRanges(inLine: lines[index])
+                    var pipe = 0
+                    for cell in cells {
+                        if cell.location > pipe {
+                            storage.addAttribute(.foregroundColor, value: faint, range: NSRange(location: range.location + pipe, length: cell.location - pipe))
+                        }
+                        pipe = NSMaxRange(cell)
+                    }
+                    if pipe < range.length {
+                        storage.addAttribute(.foregroundColor, value: faint, range: NSRange(location: range.location + pipe, length: range.length - pipe))
+                    }
+                }
             }
             // Code is drawn last and as it is written: marks inside it are not formatting.
             let codeBackground = NSColor.labelColor.withAlphaComponent(0.07)

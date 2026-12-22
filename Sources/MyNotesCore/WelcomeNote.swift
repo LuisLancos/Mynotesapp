@@ -44,7 +44,11 @@ public enum WelcomeNote {
 
         ## Formatting
 
-        Notes are Markdown. The buttons above the text add bold, italic, headings, lists, checklists, code and quotes, and the text is styled as you type. **Formatted** shows the note laid out for reading.
+        Notes are Markdown. The buttons above the text add bold, italic, headings, lists, checklists, code, quotes and tables, and the text is styled as you type. **Formatted** shows the note laid out for reading.
+
+        - **Paste with formatting** — text copied from Word, Pages, Mail, a web page or Claude keeps its headings, bold, italics, links, lists and tables. A spreadsheet's cells come in as a table. ⌥⇧⌘V pastes the plain words instead.
+        - **Copy with formatting** — copy from a note and paste into Word, Mail or Pages: it arrives formatted, tables as tables. Apps that take plain text get the Markdown.
+        - **Tables** — the table button adds one. Type in a cell, press **Tab** for the next cell (and a new row at the end), **⇧Tab** to go back, and **Return** for a new row; Return on an empty last row leaves the table. Columns line up when you move on. Right-click a table to add or delete rows and columns.
 
         ## Read and edit files
 
@@ -108,7 +112,9 @@ public enum WelcomeNote {
         - ⌃⌥M — show or hide this panel
         - ⌘N — new note
         - ⌘F — search your notes, or find in the file being shown
-        - ⌘V — paste a link, file or picture as a card
+        - ⌘V — paste a link, file or picture as a card, or text with its formatting and tables
+        - ⌥⇧⌘V — paste the plain words
+        - Tab, ⇧Tab — next and previous cell in a table
         - ⇧⌘U — tick or untick the tasks on the selected lines
         - ⇧⌘S — save the open note as a file
         - Esc — close the panel
@@ -130,6 +136,7 @@ public enum WelcomeNote {
         "8429c82aa06e52df18c48f0807a5aa025859eab8c46bc88e7ca3e5533803da81",
         "a326e535e4d7616c2426634aa40ce1d54d285f4c999e9b283e8af3e1667ad030",
         "6dd8b1dc08529081e02d649d2fd8129347e309f804257fa08cd40a1ac1e5bdbb",
+        "ecf566049d9c826102826aa2c881ae73de6ffe35d0bc6b891f479170f37a610b",
     ]
 
     /// Whether this is an earlier version's welcome note, exactly as it was written.

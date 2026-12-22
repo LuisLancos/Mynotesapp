@@ -468,6 +468,106 @@ enum FeatureCheck {
             if let savedGrouping { defaults.set(savedGrouping, forKey: "taskGrouping") } else { defaults.removeObject(forKey: "taskGrouping") }
             state.filter = .all
         }
+        // 3c. Tables: build one, paste them in from other apps, copy one out.
+        var tableNote: UUID?
+        step(0.8) {
+            tableNote = actions.newNote(text: "Table test\nIntro line")
+            if let tableNote { state.selection = [tableNote] }
+        }
+        step(1.0) {
+            guard let view = editor() else { print("CHECK table: no editor"); return }
+            panel.makeKeyAndOrderFront(nil)
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+            view.applyFormat(.table)
+            let selected = (view.string as NSString).substring(with: view.selectedRange())
+            view.insertText("Name", replacementRange: view.selectedRange())
+            view.insertTab(nil)
+            view.insertText("Role", replacementRange: view.selectedRange())
+            view.insertTab(nil)
+            view.insertText("Since", replacementRange: view.selectedRange())
+            view.insertTab(nil)                       // to the first row
+            view.insertText("Ana", replacementRange: view.selectedRange())
+            view.insertTab(nil)
+            view.insertText("Designer", replacementRange: view.selectedRange())
+            view.insertNewline(nil)                   // a new row under Ana's
+            view.insertText("Bo", replacementRange: view.selectedRange())
+            view.insertBacktab(nil)                   // back to the empty last cell of Ana's row
+            view.insertBacktab(nil)                   // and to Designer
+            let back = (view.string as NSString).substring(with: view.selectedRange())
+            print("CHECK new table: firstSelected=\(selected) backTo=\(back)")
+            let text = tableNote.flatMap { store.note($0)?.text } ?? ""
+            print("CHECK table built: " + text.components(separatedBy: "\n").filter { $0.hasPrefix("|") }.joined(separator: " / "))
+            // The Table menu: a column on the right.
+            let at = (view.string as NSString).range(of: "Designer").location
+            print("CHECK table menu: \(view.tableItem(at: at)?.submenu?.items.map(\.title).filter { !$0.isEmpty } ?? [])")
+            view.editTable(.columnRight, at: at)
+            view.insertText("Team", replacementRange: view.selectedRange())
+            let rows = (tableNote.flatMap { store.note($0)?.text } ?? "").components(separatedBy: "\n")
+            let header = rows.first { $0.hasPrefix("| Name") } ?? "", ana = rows.first { $0.hasPrefix("| Ana") } ?? ""
+            print("CHECK column added: \(MarkdownTable.cells(of: header)) \(MarkdownTable.cells(of: ana))")
+        }
+        step(1.0) {
+            // Typing in a cell, then leaving the table, lines it up again.
+            guard let view = editor() else { return }
+            view.setSelectedRange(NSMaxRange((view.string as NSString).range(of: "Bo")).asCaret)
+            view.insertText(" Smith", replacementRange: view.selectedRange())
+            view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Intro").location, length: 0))
+            let rows = (tableNote.flatMap { store.note($0)?.text } ?? "").components(separatedBy: "\n").filter { $0.hasPrefix("|") }
+            print("CHECK lined up after leaving: \(Set(rows.map { ($0 as NSString).length }).count == 1) \(rows.first { $0.contains("Bo Smith") } ?? "-")")
+        }
+        step(1.0) {
+            shot("t11-table-built")
+            guard let view = editor() else { return }
+            // Paste HTML (as Claude, a browser or Excel copy it), then rich text (Word), then tabbed text.
+            let board = NSPasteboard(name: NSPasteboard.Name("mynotes.check.\(UUID().uuidString)"))
+            view.pasteSource = board
+            view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+            view.insertText("\n\nFrom HTML:", replacementRange: view.selectedRange())
+            board.clearContents()
+            board.setString("<h2>Budget</h2><p>Total is <b>£4,800</b>, see <a href=\"https://example.com/b\">sheet</a>.</p><table><tr><th>Item</th><th>Cost</th></tr><tr><td>Venue</td><td>£3,000</td></tr><tr><td>Food</td><td>£1,800</td></tr></table><ul><li>Agreed</li><li>Paid</li></ul>", forType: .html)
+            board.setString("Budget Total is £4,800", forType: .string)
+            view.paste(nil)
+            view.insertText("\n\nFrom Word:", replacementRange: view.selectedRange())
+            board.clearContents()
+            let word = PastedText.richCopy(ofMarkdown: "| Step | Owner |\n| --- | --- |\n| Draft | Luis |\n| Review | Fabrizio |")?.rtf ?? Data()
+            board.setData(word, forType: .rtf)
+            board.setString("Step Owner Draft Luis", forType: .string)
+            view.paste(nil)
+            view.insertText("\n\nFrom a spreadsheet:", replacementRange: view.selectedRange())
+            board.clearContents()
+            board.setString("Month\tSales\nJan\t10\nFeb\t12", forType: .string)
+            view.paste(nil)
+            view.insertText("\n\nPlain:", replacementRange: view.selectedRange())
+            board.clearContents()
+            board.setString("just words", forType: .string)
+            view.paste(nil)
+            view.pasteSource = .general
+            let text = tableNote.flatMap { store.note($0)?.text } ?? ""
+            print("CHECK pasted HTML: heading=\(text.contains("## Budget")) bold=\(text.contains("**£4,800**")) link=\(text.contains("[sheet](https://example.com/b)")) table=\(text.contains("| Venue | £3,000 |")) list=\(text.contains("- Agreed\n- Paid"))")
+            print("CHECK pasted rich text: \(text.contains("| Review | Fabrizio |"))")
+            print("CHECK pasted tabbed text: \(text.contains("| Jan   | 10    |"))  plain stays plain: \(text.contains("Plain:just words"))")
+            // Copy the first table out.
+            let ns = view.string as NSString
+            let start = ns.range(of: "| Name").location
+            let end = NSMaxRange(ns.range(of: "| Bo"))
+            let lineEnd = NSMaxRange(ns.lineRange(for: NSRange(location: end, length: 0)))
+            view.setSelectedRange(NSRange(location: start, length: lineEnd - start - 1))
+            let out = NSPasteboard(name: NSPasteboard.Name("mynotes.check.out.\(UUID().uuidString)"))
+            _ = view.writeSelection(to: out, types: [.string])
+            let html = out.string(forType: .html) ?? ""
+            print("CHECK copied out: types=\(out.types?.map(\.rawValue).filter { !$0.hasPrefix("app.") } ?? []) htmlTable=\(html.contains("<td>Ana</td>")) rtf=\(out.data(forType: .rtf) != nil) markdown=\(out.string(forType: .string)?.hasPrefix("| Name") ?? false)")
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            view.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        }
+        step(1.0) {
+            shot("t12-tables-pasted")
+            state.showFormatted = true
+        }
+        step(1.5) {
+            shot("t13-tables-formatted")
+            state.showFormatted = false
+        }
         // 4. Focused search.
         step(0.5) {
             func titles(_ search: String) -> [String] { store.notes(filter: .all, search: search).map(\.title) }
@@ -1181,4 +1281,9 @@ enum FeatureCheck {
             runInTurn(steps, from: index + 1)
         }
     }
+}
+
+
+private extension Int {
+    var asCaret: NSRange { NSRange(location: self, length: 0) }
 }

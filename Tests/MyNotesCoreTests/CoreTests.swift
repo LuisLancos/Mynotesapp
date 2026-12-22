@@ -1580,3 +1580,108 @@ final class RealLibrarySearchTests: XCTestCase {
         print("LIB found by a word: checked=\(checked) missed=\(missed)")
     }
 }
+
+final class TableTests: XCTestCase {
+    func testLayingOutAndReading() {
+        let table = MarkdownTable(cells: [["Name", "Role"], ["Ana", "Designer"], ["Bo", "Lead | PM"]])
+        XCTAssertEqual(table.markdown(), """
+        | Name | Role       |
+        | ---- | ---------- |
+        | Ana  | Designer   |
+        | Bo   | Lead \\| PM |
+        """)
+        let back = MarkdownTable.parse(table.markdown().components(separatedBy: "\n"))
+        XCTAssertEqual(back?.rows.last, ["Bo", "Lead \\| PM"], "an escaped pipe stays in its cell")
+        XCTAssertEqual(table.markdown(maxWidth: 10), """
+        | Name | Role |
+        | --- | --- |
+        | Ana | Designer |
+        | Bo | Lead \\| PM |
+        """, "too wide to line up: written plainly")
+        XCTAssertEqual(MarkdownTable(cells: [["a"], ["two\nlines"]]).rows, [["two<br>lines"]])
+        let aligned = MarkdownTable.parse(["| a | b | c |", "|:--|:-:|--:|", "| 1 | 2 | 3 |"])
+        XCTAssertEqual(aligned?.alignments, [.left, .center, .right])
+        XCTAssertEqual(aligned?.markdown().components(separatedBy: "\n")[1], "| :-- | :-: | --: |")
+        XCTAssertEqual(MarkdownTable.width(of: "日本"), 4)
+    }
+
+    func testFindingTablesAndCells() {
+        let lines = ["Intro", "", "| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |", "", "After | not a table"]
+        XCTAssertEqual(MarkdownTable.blocks(in: lines), [2..<6])
+        XCTAssertEqual(MarkdownTable.block(containing: 4, in: lines), 2..<6)
+        XCTAssertNil(MarkdownTable.block(containing: 7, in: lines))
+        XCTAssertTrue(MarkdownTable.blocks(in: ["```", "| a | b |", "|---|---|", "```"]).isEmpty, "not inside code")
+        let ranges = MarkdownTable.cellRanges(inLine: "| ab | `x|y` | c |")
+        XCTAssertEqual(ranges.map { ("| ab | `x|y` | c |" as NSString).substring(with: $0) }, [" ab ", " `x|y` ", " c "])
+        XCTAssertEqual(MarkdownTable.cells(of: "a | b"), ["a", "b"], "outer pipes are optional")
+    }
+
+    func testRowsAndColumns() {
+        var table = MarkdownTable(cells: [["A", "B"], ["1", "2"]])
+        table.insertRow(after: 0)
+        table.insertRow(after: -1)
+        XCTAssertEqual(table.rows, [["", ""], ["1", "2"], ["", ""]])
+        table.insertColumn(after: 0)
+        XCTAssertEqual(table.header, ["A", "", "B"])
+        XCTAssertEqual(table.rows[1], ["1", "", "2"])
+        table.removeColumn(1)
+        table.removeRow(0)
+        XCTAssertEqual(table, MarkdownTable(cells: [["A", "B"], ["1", "2"], ["", ""]]))
+        var one = MarkdownTable(cells: [["Only"]])
+        one.removeColumn(0)
+        XCTAssertEqual(one.columnCount, 1, "a table keeps one column")
+    }
+
+    func testPastingPlainText() {
+        XCTAssertEqual(PastedText.markdown(plain: "Name\tAge\nAna\t31\nBo\t4"), """
+        | Name | Age |
+        | ---- | --- |
+        | Ana  | 31  |
+        | Bo   | 4   |
+        """)
+        XCTAssertNil(PastedText.markdown(plain: "just\ttabs"), "one line is not a table")
+        XCTAssertNil(PastedText.markdown(plain: "a\tb\nc"), "rows of different lengths are not a table")
+        let fromClaude = "Here:\n\n|Name|Role|\n|-|-|\n|Ana|Designer|\n\nDone."
+        XCTAssertEqual(PastedText.markdown(plain: fromClaude), "Here:\n\n| Name | Role     |\n| ---- | -------- |\n| Ana  | Designer |\n\nDone.")
+        XCTAssertNil(PastedText.markdown(plain: "No table here | really"))
+    }
+
+    func testPastingHTML() throws {
+        let html = """
+        <html><body><h2>Team</h2><p>Who does <b>what</b>:</p>
+        <table><thead><tr><th>Name</th><th>Role</th></tr></thead>
+        <tbody><tr><td>Ana</td><td>Design <a href="https://example.com">site</a></td></tr>
+        <tr><td>Bo</td><td>Lead<br>and PM</td></tr></tbody></table>
+        <ul><li>First</li><li>Second</li></ul></body></html>
+        """
+        let md = try XCTUnwrap(PastedText.markdown(html: Data(html.utf8)))
+        XCTAssertTrue(md.contains("| Name | Role"), md)
+        XCTAssertTrue(md.contains("| Ana  | Design [site](https://example.com/)"), md)
+        XCTAssertTrue(md.contains("Lead<br>and PM"), md)
+        XCTAssertTrue(md.contains("**what**"), md)
+        XCTAssertTrue(md.contains("- First\n- Second"), md)
+        XCTAssertTrue(md.contains("\n\n| Name"), "a blank line before the table, so it reads as one")
+        XCTAssertEqual(PastedText.markdown(html: Data("<p>No <b>table</b>, <i>just</i> <s>old</s> <code>x()</code></p><p>Two</p>".utf8)),
+                       "No **table**, *just* ~~old~~ `x()`\n\nTwo")
+        XCTAssertNil(PastedText.markdown(html: Data("<p>Plain words</p>".utf8)), "nothing to keep: pasted as before")
+        XCTAssertNil(PastedText.markdown(html: Data("<pre>let x = 1\nprint(x)</pre>".utf8)), "code stays as it is")
+    }
+
+    func testCopyingOutAndBackIn() throws {
+        let note = "Plan\n\n| Step | Who |\n| ---- | --- |\n| Book | Ana |\n| Pay  | Bo  |"
+        let copy = try XCTUnwrap(PastedText.richCopy(ofMarkdown: note))
+        XCTAssertTrue(copy.html.contains("<table>"))
+        XCTAssertTrue(copy.html.contains("<td>Ana</td>"))
+        let rtf = try XCTUnwrap(copy.rtf)
+        XCTAssertTrue(String(decoding: rtf, as: UTF8.self).contains("\\trowd") || String(decoding: rtf, as: UTF8.self).contains("\\cell"), "real table in the rich text")
+        let back = try XCTUnwrap(PastedText.markdown(rtf: rtf))
+        XCTAssertTrue(back.contains("| Step | Who |"), back)
+        XCTAssertTrue(back.contains("| Pay  | Bo  |"), back)
+        let formatted = try XCTUnwrap(PastedText.richCopy(ofMarkdown: "## Title\n\nSome **bold** and a [link](https://example.com)\n\n- one\n- two"))
+        XCTAssertTrue(formatted.html.contains("<strong>bold</strong>"))
+        let again = try XCTUnwrap(PastedText.markdown(rtf: XCTUnwrap(formatted.rtf)))
+        XCTAssertTrue(again.contains("**bold**"), again)
+        XCTAssertTrue(again.contains("- one\n- two"), again)
+        XCTAssertTrue(again.hasPrefix("#"), again)
+    }
+}

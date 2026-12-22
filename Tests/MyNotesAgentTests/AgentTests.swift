@@ -84,9 +84,12 @@ final class AgentTests: XCTestCase {
         var trashed: UUID
     }
 
+    static let venueDue = Tasks.dueToken(for: Calendar.current.date(byAdding: .day, value: 10, to: Date())!)
+
     private func makeLibrary() async throws -> Library {
         let store = NotesStore(fileURL: dir.appendingPathComponent("notes.json"), saveDelay: 60)
-        let plan = store.createNote(text: "Quarterly plan\nThe budget for the offsite is approved.\n- [ ] Book the venue due:20/12\n- [x] Pick dates")
+        // Due in ten days, whatever day the tests run.
+        let plan = store.createNote(text: "Quarterly plan\nThe budget for the offsite is approved.\n- [ ] Book the venue \(Self.venueDue)\n- [x] Pick dates")
         let topic = store.addTopic(name: "Work")
         store.assignTopic(topic, to: [plan])
         store.setStarred([plan], true)
@@ -437,7 +440,7 @@ final class AgentTests: XCTestCase {
         let open = text(try await tool("list_tasks", [:]))
         XCTAssertTrue(open.contains("1 open task (none late) in 1 note"), open)
         XCTAssertTrue(open.contains("Quarterly plan — id \(lib.plan.uuidString) · 1 of 2 done · starred"))
-        XCTAssertTrue(open.contains("line 2: [ ] Book the venue — due 2026-12-20"), open)
+        XCTAssertTrue(open.contains("line 2: [ ] Book the venue — due \(Self.venueDue.dropFirst(4))"), open)
         XCTAssertFalse(open.contains("Pick dates"), "done tasks only when asked")
         let said1 = text(try await tool("list_tasks", ["state": "all"]))
         XCTAssertTrue(said1.contains("line 3: [x] Pick dates"))

@@ -10,7 +10,9 @@ A notes app that lives in the Mac menu bar. Click the icon (or press a shortcut 
 - **References inside the text** — paste a link, a file, a folder's path or a picture with `⌘V`, or drop one into a note. Each shows as a card right where you put it, with its own comment box, and pictures show as pictures. Drag a card by the handle at its top right to put it on another line (Backspace deletes it, cut and paste moves it too), drag the corner of a picture to make it larger or smaller, and write as many lines of comments as you like (`⌘↩` goes back to the note). A link shows a small preview picture of its website; **Show Previews of Websites** in the settings menu turns that off. A note can hold as many references as you like. `⌃⌥B` starts a note about the page open in your browser.
 - **Links to emails** — drag an email from Apple Mail into a note, or select it in Mail and choose **Add → Email Selected in Mail**. The card carries the subject and opens that message in Mail; it is a pointer to the message, not a copy of it. The Add menu asks Mail which email is selected, so macOS asks once whether MyNotes may do that.
 - **Pointers to files and folders** — a reference to a file keeps working after the file is renamed or moved on the same disk.
-- **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code and quotes, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
+- **Formatting** — notes are Markdown. Buttons add bold, italic, headings, lists, checklists, code, quotes and tables, the text is styled as you type, and the **Formatted** view shows the note rendered (JSON is laid out with indentation).
+- **Paste and copy with formatting** — rich text and HTML from Word, Pages, Mail, web pages or Claude paste in as Markdown with their headings, bold, italics, strikethrough, links, lists, code and tables; a spreadsheet's tab-separated cells become a table; Markdown tables are lined up. Code and plain words paste as they are, and `⌥⇧⌘V` always pastes plain text. Copying from a note gives other apps HTML and rich text (tables as tables) as well as the Markdown.
+- **Tables** — the table button inserts one. `Tab` / `⇧Tab` move between cells (Tab after the last cell adds a row), `Return` adds a row, and right-click offers Add Row Above/Below, Add Column Left/Right, Delete Row/Column and Tidy Table. Tables are drawn in a fixed-width font so their columns line up, and are lined up again when the cursor leaves them (when they fit across the note).
 - **Search** — `⌘F` looks through titles, the text of the notes, their cards (title, address and comment) and the names of topics and groups, ignoring case and accents. Several words find the notes that have all of them, best matches first (words in the title count most, then the text, cards, tasks and topics; recent, starred and VIP notes get a small lift). The list shows the line that was found, the words are marked in the note, and the first one is scrolled into view. A locked encrypted note is found by its title only.
 - **Focused search** — narrow a search with fields, which the magnifying glass lists:
 
@@ -71,7 +73,8 @@ Agents running on this Mac can search the notes and read them, with everything i
 | `⌃⌥B` | New note about the page open in your browser |
 | `⌃⌥M` | Show or hide the panel |
 | `⌘N` | New note (panel open) |
-| `⌘V` | Paste a link, file or picture as a reference (`⌥⇧⌘V` pastes it as plain text) |
+| `⌘V` | Paste a link, file or picture as a reference, or text with its formatting and tables (`⌥⇧⌘V` pastes plain text) |
+| `Tab` / `⇧Tab` | Next / previous cell in a table |
 | `⇧⌘U` | Tick or untick the tasks on the selected lines |
 | `⇧⌘S` | Save the open note as a file |
 | `⌘F` | Search notes; with a file showing, find in the file |

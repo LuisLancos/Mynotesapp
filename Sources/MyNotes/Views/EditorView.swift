@@ -170,6 +170,7 @@ struct EditorView: View {
             formatButton(.checkbox, "checklist", "Checklist")
             formatButton(.code, "chevron.left.forwardslash.chevron.right", "Code")
             formatButton(.quote, "text.quote", "Quote")
+            formatButton(.table, "tablecells", "Table — Tab moves to the next cell, Return adds a row, right-click for rows and columns")
             Divider().frame(height: 14)
             Menu {
                 Button("Website…") {
