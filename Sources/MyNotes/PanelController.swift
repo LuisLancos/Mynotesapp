@@ -17,6 +17,20 @@ final class NotesPanel: NSPanel {
     /// Called once the panel has been dragged to a new place.
     var onMoved: (() -> Void)?
 
+    /// Back from Formatted to Edit: the cursor goes into the note, so you can type at once.
+    func leftFormatted() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let content = self.contentView else { return }
+            func editor(in view: NSView) -> NoteNSTextView? {
+                if let found = view as? NoteNSTextView { return found }
+                for sub in view.subviews { if let found = editor(in: sub) { return found } }
+                return nil
+            }
+            guard let editor = editor(in: content), !(self.firstResponder is NSTextView) else { return }
+            self.makeFirstResponder(editor)
+        }
+    }
+
     override func sendEvent(_ event: NSEvent) {
         // A press on the grab strip, or on the empty part of a bar, moves the panel for as long as
         // the button is held. Done here rather than with performDrag, which does not move this kind of panel.

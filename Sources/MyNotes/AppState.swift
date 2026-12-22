@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MyNotesCore
 
 /// What the notes panel is showing right now. Kept apart from the stored library.
@@ -25,7 +25,13 @@ final class AppState: ObservableObject {
     /// A message shown across the top of the panel until dismissed.
     @Published var notice: String?
     /// Show notes formatted for reading instead of as editable text.
-    @Published var showFormatted = false
+    @Published var showFormatted = false {
+        didSet {
+            if oldValue, !showFormatted {
+                for case let panel as NotesPanel in NSApp.windows { panel.leftFormatted() }
+            }
+        }
+    }
     /// The file the panel shows in place of the notes, if any.
     @Published var activeFile: String?
     /// Files open right now, oldest first.

@@ -568,6 +568,73 @@ enum FeatureCheck {
             shot("t13-tables-formatted")
             state.showFormatted = false
         }
+        // 3d. After Formatted, the note can still be edited: the table by clicking and typing, a card's comment too.
+        step(1.0) {
+            if let tableNote { _ = actions.add([.web("https://example.com/after", title: "After Formatted")], to: tableNote) }
+        }
+        // As you do it: click Formatted, click in the page, click Edit.
+        func point(_ x: CGFloat, fromTop y: CGFloat) -> NSPoint { NSPoint(x: x, y: panel.contentView!.bounds.height - y) }
+        func findSegment(_ title: String) -> NSPoint? {
+            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+            guard let content = panel.contentView else { return nil }
+            for view in all(content) {
+                if let seg = view as? NSSegmentedControl {
+                    for i in 0..<seg.segmentCount where seg.label(forSegment: i) == title {
+                        var x: CGFloat = 0
+                        for j in 0..<i { x += seg.width(forSegment: j) > 0 ? seg.width(forSegment: j) : seg.bounds.width / CGFloat(seg.segmentCount) }
+                        let w = seg.width(forSegment: i) > 0 ? seg.width(forSegment: i) : seg.bounds.width / CGFloat(seg.segmentCount)
+                        return seg.convert(NSPoint(x: x + w / 2, y: seg.bounds.midY), to: nil)
+                    }
+                }
+            }
+            return nil
+        }
+        step(1.0) {
+            if let at = findSegment("Formatted") { click(at, in: panel) } else { print("CHECK Formatted button: not found") }
+        }
+        step(1.5) {
+            print("CHECK clicked Formatted: \(state.showFormatted)")
+            click(point(panel.frame.width - 300, fromTop: 300), in: panel)       // in the page
+        }
+        step(0.8) {
+            if let at = findSegment("Edit") { click(at, in: panel) } else { print("CHECK Edit button: not found") }
+        }
+        step(1.2) {
+            print("CHECK clicked Edit: editing=\(!state.showFormatted) cursor in the note=\(panel.firstResponder is NoteNSTextView)")
+            guard let view = editor(), let layout = view.layoutManager, let container = view.textContainer else { print("CHECK edit after Formatted: no editor"); return }
+            let at = (view.string as NSString).range(of: "Designer")
+            view.scrollRangeToVisible(at)
+            let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: at.location + 3, length: 1), actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+            click(view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), in: panel)
+        }
+        step(0.8) {
+            key("Q", 12)
+        }
+        step(0.8) {
+            // The Q lands in Designer, next to where the click was.
+            let row = (tableNote.flatMap { store.note($0)?.text } ?? "").components(separatedBy: "\n").first { $0.contains("| Ana") } ?? ""
+            print("CHECK typed in the table after Formatted: \(row.contains("Q") && row.replacingOccurrences(of: "Q", with: "").contains("Designer"))")
+            // The card's comment box.
+            guard let view = editor() else { return }
+            func boxes(_ v: NSView) -> [NSTextView] {
+                ((v as? NSTextView).map { [$0] } ?? []) + v.subviews.flatMap(boxes)
+            }
+            if let comment = boxes(view).first(where: { !($0 is NoteNSTextView) && $0.isEditable }) {
+                comment.scrollToVisible(comment.bounds)
+                click(comment.convert(NSPoint(x: 20, y: comment.bounds.midY), to: nil), in: panel)
+            } else {
+                print("CHECK comment box after Formatted: not found")
+            }
+        }
+        step(0.8) {
+            key("K", 40)
+        }
+        step(0.8) {
+            let comment = tableNote.flatMap { store.note($0)?.references.first { $0.title == "After Formatted" } }
+            print("CHECK typed in a comment after Formatted: \(comment?.comment == "K")")
+            shot("t14-edit-after-formatted")
+        }
         // 4. Focused search.
         step(0.5) {
             func titles(_ search: String) -> [String] { store.notes(filter: .all, search: search).map(\.title) }

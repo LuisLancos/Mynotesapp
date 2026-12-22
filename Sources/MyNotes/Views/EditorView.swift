@@ -189,7 +189,12 @@ struct EditorView: View {
             .help("Add a website, an email, a file, folder or picture where the cursor is. You can also paste or drop one into the text.")
             .popover(isPresented: $showLinkPopover, arrowEdge: .bottom) { linkPopover }
             Spacer()
-            Picker("View", selection: $state.showFormatted) {
+            // The switch takes effect just after the click, not while SwiftUI is still drawing it: swapping the
+            // reading page and the editor in the middle of that left the editor unable to take clicks.
+            Picker("View", selection: Binding(
+                get: { state.showFormatted },
+                set: { value in DispatchQueue.main.async { state.showFormatted = value } }
+            )) {
                 Text("Edit").tag(false)
                 Text("Formatted").tag(true)
             }
