@@ -117,8 +117,26 @@ enum FeatureCheck {
         }
         func clickPadlock() {
             if !panel.isKeyWindow { NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil) }
-            // The padlock is the third button from the right, above the note.
-            click(NSPoint(x: panel.frame.width - 76, y: panel.frame.height - 17), in: panel)
+            // The padlock is the third button from the right in the bar above the note. It is found by looking
+            // along that bar, so the check keeps working when the bar moves (as it did for the grab strip).
+            guard let content = panel.contentView else { return }
+            func button(at point: NSPoint) -> Bool {
+                guard let view = content.hitTest(content.superview?.convert(point, from: nil) ?? point) else { return false }
+                return !(view is WindowDragArea.DragView)
+            }
+            for fromTop in stride(from: 12.0, through: 60.0, by: 2.0) {
+                let y = panel.frame.height - fromTop
+                var centres: [CGFloat] = []
+                var run: [CGFloat] = []
+                for x in stride(from: panel.frame.width - 4, through: panel.frame.width - 240, by: -2) {
+                    if button(at: NSPoint(x: x, y: y)) { run.append(x) } else if !run.isEmpty { centres.append(run.reduce(0, +) / CGFloat(run.count)); run = [] }
+                }
+                if centres.count >= 3 {
+                    click(NSPoint(x: centres[2], y: y - 6), in: panel)   // a little below the bar's top edge
+                    return
+                }
+            }
+            print("CHECK padlock: not found")
         }
         func describe(_ prompt: PasswordPrompt) -> String {
             "lengths=\(prompt.values.map(\.count)) match=\(prompt.matches.map { String($0) } ?? "nothing to compare") buttonWorks=\(prompt.ready)"
@@ -223,7 +241,7 @@ enum FeatureCheck {
                 let topic = actions.topicID(named: "Private")
                 store.assignTopic(topic, to: [second])
                 state.selection = [second]
-                print("CHECK locked note: title=\"\(store.note(second)?.title ?? "-")\" text=\"\(store.note(second)?.text ?? "-")\" filedWhileLocked=\(store.notes(filter: .topic(topic)).map(\.id) == [second]) foundByTitle=\(store.notes(filter: .all, search: "another").map(\.id).contains(second)) foundByBody=\(!store.notes(filter: .all, search: "secret").isEmpty)")
+                print("CHECK locked note: title=\"\(store.note(second)?.title ?? "-")\" text=\"\(store.note(second)?.text ?? "-")\" filedWhileLocked=\(store.notes(filter: .topic(topic)).map(\.id) == [second]) foundByTitle=\(store.notes(filter: .all, search: "another").map(\.id).contains(second)) foundByBody=\(store.notes(filter: .all, search: "secret").contains { $0.id == second || $0.id == first })")
             }
         }
         step(1.0) {
