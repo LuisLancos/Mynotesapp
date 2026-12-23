@@ -113,3 +113,7 @@ Deleted notes wait in the Trash for 30 days. A disappearing note goes to the Tra
 - `Sources/MyNotesCore` — notes, storage, search (`SearchQuery.swift` reads the search field, `NotesStore` ranks the results), tasks (`Tasks.swift`), encryption, expiry, export, the Mini Note importer, the Markdown renderer and the syntax highlighter. No interface code; covered by the tests.
 - `Sources/MyNotesAgent` and `Sources/mynotes-mcp` — the read-only helper for AI agents: MCP over stdio and over HTTP on 127.0.0.1, search, reading notes and their attachments (pictures, video frames, PDF and document text, words in pictures).
 - `Sources/MyNotes` — the menu bar panel (`Views/`), the file reader (`Reader/`) and the app wiring.
+
+## License
+
+MyNotes is released under the MIT License. See [LICENSE](LICENSE).
